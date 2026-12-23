@@ -78,7 +78,9 @@ export class LastNightBridgeGame {
   private heartbeatPulse = 0;
   private focusItem: Interactable | null = null;
   private holdProgress = 0;
-  private ambientScareTimer = 14;
+  private ambientScareTimer = 11;
+  private dreadBlackoutTimer = 22;
+  private flashBuzzCooldown = 0;
 
   // Camera tween state for smooth wake-up body-part inspections
   private camTween: {
@@ -435,6 +437,8 @@ export class LastNightBridgeGame {
     this.player.syncing = false;
     this.syncFocus = 0;
     this.syncOverload = 0;
+    this.dreadBlackoutTimer = 22;
+    this.world.blackout = false;
     this.player.clearKeys();
     this.ui.hideAllModals();
     this.ui.setHudVisible(true);
@@ -818,6 +822,8 @@ export class LastNightBridgeGame {
     this.audio.setLoop('rain', ch >= 4 ? 0.55 : 0);
 
     // Cleanly reset any residual trauma/shake/sync state before waking up in Bed 308!
+    this.world.blackout = false;
+    this.dreadBlackoutTimer = 22;
     this.player.shake = 0;
     this.player.roll = 0;
     this.player.syncing = false;
@@ -1042,7 +1048,21 @@ export class LastNightBridgeGame {
 
   private configureRealityChapterState(ch: ChapterId): void {
     if (ch === 1) {
-      this.ui.setObjective('끊어진 다리를 확인하고 건너편 관리동으로 갈 우회로를 찾자');
+      this.ui.setObjective(
+        this.flags.checkedBridge
+          ? '308호 사물함의 밧줄로 내려가거나 지하 연결통로로 우회하자'
+          : '끊어진 다리를 확인하고 건너편 관리동으로 갈 우회로를 찾자'
+      );
+      if (this.flags.ch1HallStalker) {
+        this.entity.waypoints = [
+          new THREE.Vector3(29, 0, 62),
+          new THREE.Vector3(29, 0, 82),
+          new THREE.Vector3(22, 0, 74),
+          new THREE.Vector3(36, 0, 72),
+        ];
+        this.entity.baseSpeed = 3.85;
+        this.entity.showAt(new THREE.Vector3(29, 0, 68), 'patrol');
+      }
     } else if (ch === 2) {
       const br = this.flags.brCount || 0;
       this.ui.setObjective(
@@ -1278,6 +1298,7 @@ export class LastNightBridgeGame {
         label: '지하 영안실로 내려가기',
         when: () => this.phase === 'reality',
         act: async () => {
+          this.entity.hide();
           this.audio.play('bang', 0.45);
           await this.travelTo(this.world.at(63, 30), 0, '지하 영안실을 통과해 건너편으로 가자');
         },
@@ -1300,6 +1321,24 @@ export class LastNightBridgeGame {
             this.flags.checkedBridge = true;
             this.ui.say('다리가 정말 끊어져 있다. 낡아서가 아니다… 밧줄이 칼로 깨끗하게 잘려 있다.', 4.6);
             this.ui.setObjective('308호 사물함의 밧줄로 내려가거나 지하 연결통로로 우회하자');
+            // HIGH TENSION: Awaken an active patrolling Stalker inside the hospital hallway on your way back!
+            if (!this.flags.ch1HallStalker) {
+              this.flags.ch1HallStalker = true;
+              this.audio.play('slam', 0.85, 0.8);
+              this.entity.waypoints = [
+                new THREE.Vector3(29, 0, 62),
+                new THREE.Vector3(29, 0, 82),
+                new THREE.Vector3(22, 0, 74),
+                new THREE.Vector3(36, 0, 72),
+              ];
+              this.entity.baseSpeed = 3.85;
+              this.entity.showAt(new THREE.Vector3(29, 0, 75), 'patrol');
+              setTimeout(() => {
+                if (this.phase === 'reality') {
+                  this.ui.say('……병원 안에서 문이 닫히는 소리가 났다. 누군가 복도를 돌아다니고 있다.', 4.0, true);
+                }
+              }, 2600);
+            }
             return;
           }
           if (!this.flags.rope) {
@@ -1307,6 +1346,7 @@ export class LastNightBridgeGame {
             return;
           }
           hooks.refs.tiedRope.visible = true;
+          this.entity.hide();
           this.audio.play('pick', 0.8);
           await this.travelTo(
             this.world.at(42, 30),
@@ -1375,7 +1415,10 @@ export class LastNightBridgeGame {
             } else {
               this.flags.morgueKey = true;
               this.audio.play('pick', 0.8);
-              this.ui.say('녹슨 철문 열쇠를 찾았다! ……뒤에서 무언가 바닥을 긁는 소리가 난다.', 4.2);
+              this.audio.play('riser', 0.85, 1.05);
+              this.entity.baseSpeed = 3.75;
+              this.entity.showAt(this.world.at(63, 30), 'chase', this.player.pos);
+              this.ui.say('녹슨 철문 열쇠를 찾았다! ……뒤에서 무언가 바닥을 긁으며 달려온다!', 4.2, true);
             }
           },
         });
@@ -1586,8 +1629,13 @@ export class LastNightBridgeGame {
               this.ui.say('모든 차단기를 내렸다! 동관 물이 빠지고 북쪽 지하 영안실 철문이 열렸다!', 4.8);
               this.ui.setObjective('북쪽 지하 영안실 계단으로 내려가자');
             } else {
-              this.ui.say(`차단기를 내렸다. (${this.flags.brCount}/3) 큰 소리가 울려 퍼졌다…`, 3.6);
+              this.ui.say(`차단기를 내렸다. (${this.flags.brCount}/3) 큰 소리가 울려 퍼졌다… 발소리가 이쪽으로 온다!`, 3.8);
               this.ui.setObjective(`남은 고압 차단기를 내리자 (${this.flags.brCount}/3)`);
+              // Immediately draw the Entity toward the loud breaker!
+              if (this.entity.group.visible) {
+                this.entity.investigateTarget = bp.clone();
+                this.entity.mode = 'investigate';
+              }
             }
             this.autoSaveCheckpoint(true);
           },
@@ -1682,7 +1730,12 @@ export class LastNightBridgeGame {
             this.flags[`sp_${i}`] = true;
             this.flags.spCount = (this.flags.spCount || 0) + 1;
             this.audio.play('metal', 0.9, 0.85);
-            this.player.emitNoise(1.0, new THREE.Vector3(7.6, 0, 24 + i * 6.0));
+            const drawerPos = new THREE.Vector3(7.6, 0, 24 + i * 6.0);
+            this.player.emitNoise(1.0, drawerPos);
+            if (this.entity.group.visible) {
+              this.entity.investigateTarget = drawerPos;
+              this.entity.mode = 'investigate';
+            }
             const dr = hooks.refs.specimenDrawers[i];
             if (dr) dr.position.z += 0.7;
 
@@ -2210,18 +2263,46 @@ export class LastNightBridgeGame {
       }
     }
 
-    // Subtle unscripted chilling ambient whispers / distant noises during reality exploration
+    // Unpredictable psychological dread events during exploration (knocks, behind-ear whispers, sudden 1.8s blackouts!)
     if (this.phase === 'reality' && this.player.control) {
       this.ambientScareTimer -= dt;
       if (this.ambientScareTimer <= 0) {
-        this.ambientScareTimer = 18 + Math.random() * 16;
-        const sounds = ['whisper', 'creak', 'knock', 'ghost_scream_far', 'blood_drip'];
+        this.ambientScareTimer = 11 + Math.random() * 11;
+        const sounds = ['whisper', 'creak', 'knock', 'w_back', 'w_dont', 'ghost_scream_far', 'blood_drip', 'slam'];
         const pick = sounds[Math.floor(Math.random() * sounds.length)];
-        // Pan random eerie whispers/knocks sharply to either left or right ear for maximum chills!
-        const sidePan = (Math.random() > 0.5 ? 1 : -1) * (0.55 + Math.random() * 0.4);
-        this.audio.play(pick, 0.34, 0.86 + Math.random() * 0.24, false, sidePan);
+        const sidePan = (Math.random() > 0.5 ? 1 : -1) * (0.65 + Math.random() * 0.35);
+        this.audio.play(pick, 0.42, 0.85 + Math.random() * 0.22, false, sidePan);
+      }
+
+      // Periodic sudden short hallway blackout & whisper scare when exploring indoors!
+      const kNow = this.world.kindAt(this.player.pos);
+      if (kNow === '.' || kNow === 'm' || kNow === 's' || kNow === 'c') {
+        this.dreadBlackoutTimer -= dt;
+        if (this.dreadBlackoutTimer <= 0 && !this.world.blackout) {
+          this.dreadBlackoutTimer = 28 + Math.random() * 20;
+          void this.runMicroBlackoutDread();
+        }
       }
     }
+  }
+
+  private async runMicroBlackoutDread(): Promise<void> {
+    const token = this.runToken;
+    this.audio.play('light_die', 0.65, 0.92);
+    this.world.blackout = true;
+    this.player.flashFlicker = 0.25;
+    await this.wait(0.35);
+    if (token !== this.runToken) return;
+    this.player.flashFlicker = 0.85;
+    await this.wait(0.2);
+    if (token !== this.runToken) return;
+    this.player.flashFlicker = 0.1;
+    const sidePan = Math.random() > 0.5 ? 0.85 : -0.85;
+    this.audio.play('whisper', 0.6, 0.88, false, sidePan);
+    await this.wait(1.1);
+    if (token !== this.runToken) return;
+    this.player.flashFlicker = 1.0;
+    this.world.blackout = false;
   }
 
   private async runTunnelBlackoutScare(): Promise<void> {
@@ -2333,7 +2414,12 @@ export class LastNightBridgeGame {
       this.player.heartbeatPulse = this.heartbeatPulse;
       this.player.update(dt, this.world.colliders, this.elapsed);
       this.entity.update(dt, this.player, this.world, this.elapsed);
-      this.world.update(dt, this.elapsed, this.player.pos);
+      this.world.update(
+        dt,
+        this.elapsed,
+        this.player.pos,
+        this.entity.group.visible ? this.entity.group.position : null
+      );
       this.chapterHooks?.tick?.(dt, this.elapsed);
       this.audio.update(dt);
       this.ui.update(dt);
@@ -2569,37 +2655,37 @@ export class LastNightBridgeGame {
     const outdoor = k === ',' || k === 'b' || k === 'g';
     const ch = this.state.data.chapter;
 
-    // Dynamic fog & ambient lighting per zone & chapter
-    let fogHex = 0x05070b;
-    let fogDensity = 0.055;
-    let ambHex = 0x161d29;
-    let ambInt = 0.52;
+    // Deep, oppressive horror darkness & thick fog so your flashlight cone is your ONLY lifeline!
+    let fogHex = 0x030407;
+    let fogDensity = 0.068;
+    let ambHex = 0x101520;
+    let ambInt = 0.28;
 
     if (this.phase === 'dream') {
-      fogHex = outdoor ? 0x070d1c : 0x06080d;
-      fogDensity = outdoor ? 0.036 : 0.048;
-      ambHex = outdoor ? 0x2c3b5e : 0x1b202b;
-      ambInt = outdoor ? 1.15 : 0.72;
+      fogHex = outdoor ? 0x050814 : 0x020305;
+      fogDensity = outdoor ? 0.048 : 0.072;
+      ambHex = outdoor ? 0x1a243b : 0x0d1018;
+      ambInt = outdoor ? 0.48 : 0.24;
     } else if (ch >= 4) {
-      fogHex = 0x0a101d;
-      fogDensity = outdoor ? 0.036 : 0.048;
-      ambHex = 0x2d3f5e;
-      ambInt = outdoor ? 1.2 : 0.82;
+      fogHex = 0x060a14;
+      fogDensity = outdoor ? 0.048 : 0.066;
+      ambHex = 0x1a2538;
+      ambInt = outdoor ? 0.48 : 0.3;
     } else if (k === 'm' || k === 'c') {
-      fogHex = 0x071219;
-      fogDensity = 0.05;
-      ambHex = 0x1e3542;
-      ambInt = 0.85;
+      fogHex = 0x040b10;
+      fogDensity = 0.07;
+      ambHex = 0x10202a;
+      ambInt = 0.3;
     } else if (outdoor) {
-      fogHex = 0x242c33;
-      fogDensity = 0.038;
-      ambHex = 0x5c6975;
-      ambInt = 1.25;
+      fogHex = 0x12171d;
+      fogDensity = 0.052;
+      ambHex = 0x2c3642;
+      ambInt = 0.52;
     } else {
-      fogHex = 0x0a0d12;
-      fogDensity = 0.042;
-      ambHex = 0x242b34;
-      ambInt = 0.88;
+      fogHex = 0x040609;
+      fogDensity = 0.064;
+      ambHex = 0x141820;
+      ambInt = 0.32;
     }
 
     this.fog.color.lerp(new THREE.Color(fogHex), Math.min(1, dt * 3));
@@ -2621,14 +2707,31 @@ export class LastNightBridgeGame {
     this.lightning = Math.max(0, this.lightning - dt * 2.8);
     this.bloodFlash = Math.max(0, this.bloodFlash - dt * 1.1);
 
-    // Proximity fear & Heartbeat (always audible when Ear is stolen!)
+    // Proximity fear, flashlight electrical interference & Heartbeat!
     let targetFear = 0;
+    this.flashBuzzCooldown = Math.max(0, this.flashBuzzCooldown - dt);
     if (this.entity.group.visible && this.entity.mode !== 'stand') {
       const dist = this.entity.distTo(this.player.pos);
-      targetFear = THREE.MathUtils.clamp(1 - dist / 16.0, 0, 1);
-      this.audio.setLoop('chase', this.entity.mode === 'chase' ? 0.58 : targetFear * 0.35);
+      targetFear = THREE.MathUtils.clamp(1 - dist / 16.5, 0, 1);
+      this.audio.setLoop('chase', this.entity.mode === 'chase' ? 0.62 : targetFear * 0.42);
+      // Flashlight sputters & buzzes ominously whenever the Entity creeps within 9m!
+      if (!this.world.blackout && dist < 9.5) {
+        const proximity = 1 - dist / 9.5;
+        const glitch =
+          Math.sin(this.elapsed * 29) * Math.sin(this.elapsed * 11.3) > 0.72 - proximity * 0.35
+            ? 0.18
+            : 1.0;
+        this.player.flashFlicker = glitch;
+        if (glitch < 0.5 && this.flashBuzzCooldown <= 0) {
+          this.flashBuzzCooldown = 1.6;
+          this.audio.play('light_buzz', 0.38 * proximity, 0.9 + Math.random() * 0.2);
+        }
+      } else if (!this.world.blackout) {
+        this.player.flashFlicker = 1.0;
+      }
     } else {
       this.audio.setLoop('chase', 0);
+      if (!this.world.blackout) this.player.flashFlicker = 1.0;
     }
     this.fear += (targetFear - this.fear) * Math.min(1, dt * 4);
 

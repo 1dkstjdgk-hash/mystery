@@ -656,9 +656,9 @@ export class WorldBuilder implements GridNav {
     withFixture = false,
     fixtureYaw = 0
   ): LightSpec {
-    // Scale to Three.js r155+ physical candela intensity so hospital lamps look atmospheric & legible
-    const physicalEnergy = energy * 4.2;
-    const light = new THREE.PointLight(colorHex, physicalEnergy, distance * 1.25, 1.45);
+    // Moody, claustrophobic horror pool lighting (leaves deep dark corners for your flashlight!)
+    const physicalEnergy = energy * 2.6;
+    const light = new THREE.PointLight(colorHex, physicalEnergy, distance * 1.12, 1.6);
     light.position.copy(pos);
     light.castShadow = false;
     this.root.add(light);
@@ -736,7 +736,12 @@ export class WorldBuilder implements GridNav {
     this.scene.add(this.rainSystem);
   }
 
-  public update(dt: number, time: number, playerPos: THREE.Vector3): void {
+  public update(
+    dt: number,
+    time: number,
+    playerPos: THREE.Vector3,
+    entityPos?: THREE.Vector3 | null
+  ): void {
     // Animate swinging doors
     for (let i = this.doorAnimations.length - 1; i >= 0; i--) {
       const anim = this.doorAnimations[i];
@@ -749,7 +754,7 @@ export class WorldBuilder implements GridNav {
       }
     }
 
-    // Flickering fluorescent / lantern lights
+    // Flickering fluorescent / lantern lights — WILDLY sputter & die when the Entity walks near them!
     for (const l of this.lights) {
       const on = l.when() && !this.blackout;
       if (!on) {
@@ -759,11 +764,18 @@ export class WorldBuilder implements GridNav {
       }
       if (l.glowMesh) l.glowMesh.visible = true;
       let k = 1.0;
-      if (l.flicker > 0) {
-        const q = time * 8.5 + l.seed;
+      let effFlicker = l.flicker;
+      if (entityPos) {
+        const dEnt = l.light.position.distanceTo(entityPos);
+        if (dEnt < 10.5) {
+          effFlicker = Math.max(effFlicker, 0.55 + (1 - dEnt / 10.5) * 0.45);
+        }
+      }
+      if (effFlicker > 0) {
+        const q = time * (entityPos ? 13.0 : 8.5) + l.seed;
         const n = Math.sin(q) * Math.sin(q * 2.31 + 1.0) * Math.sin(q * 0.37);
-        k = 1.0 - l.flicker * Math.max(0, n) * 1.5;
-        if (l.flicker > 0.65 && Math.sin(q * 0.21) > 0.92) k = 0.04;
+        k = 1.0 - effFlicker * Math.max(0, n) * 1.7;
+        if (effFlicker > 0.65 && Math.sin(q * 0.27) > 0.85) k = 0.02;
       }
       l.light.intensity = l.baseEnergy * Math.max(0, k);
     }

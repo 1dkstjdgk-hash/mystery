@@ -271,24 +271,25 @@ export class UnknownEntity {
 
         if (canSeePlayer) {
           this.mode = 'chase';
-          this.alertTimer = 7.5;
-          this.audio.play('riser', 0.65);
+          this.alertTimer = 8.5;
+          this.audio.play('riser', 0.82, 1.0, true);
+          this.audio.play('jump1', 0.45, 0.92, true);
           this.onAlertCb?.('sight');
         } else {
-          const hearRange = hasEar ? 25.0 : 8.5;
+          const hearRange = hasEar ? 28.0 : 12.5;
           const noiseDist = Math.hypot(
             this.group.position.x - player.lastNoisePos.x,
             this.group.position.z - player.lastNoisePos.z
           );
-          const threshold = hasEar ? 0.22 : 0.66;
+          const threshold = hasEar ? 0.2 : 0.52;
           if (player.noiseLevel > threshold && noiseDist < hearRange * player.noiseLevel) {
             this.investigateTarget = player.lastNoisePos.clone();
             if (this.mode !== 'investigate') {
               this.onAlertCb?.('sound');
-              this.audio.play3D('whisper', this.group.position, player.pos, 26, 0.72);
+              this.audio.play3D('whisper', this.group.position, player.pos, 26, 0.78);
             }
             this.mode = 'investigate';
-            this.alertTimer = 5.5;
+            this.alertTimer = 6.5;
           }
         }
       }
@@ -326,7 +327,7 @@ export class UnknownEntity {
         }
       } else if (this.mode === 'investigate') {
         target = this.investigateTarget;
-        moveSpeed = (hasEar ? 3.25 : 2.65) * legBonus;
+        moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
         if (target && this.distTo(target) < 1.2) {
           this.alertTimer -= dt;
           if (this.alertTimer <= 0) {
@@ -340,7 +341,7 @@ export class UnknownEntity {
           this.waypointIdx = (this.waypointIdx + 1) % this.waypoints.length;
         }
         target = this.waypoints[this.waypointIdx % this.waypoints.length];
-        moveSpeed = 2.05 * legBonus;
+        moveSpeed = 2.35 * legBonus;
       }
 
       let desiredVx = 0;
