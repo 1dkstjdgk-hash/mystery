@@ -310,9 +310,22 @@ export class LastNightBridgeGame {
 
   private requestPointerLock(): void {
     try {
-      const res = this.renderer.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
-      if (res && typeof res.catch === 'function') {
-        res.catch(() => {});
+      const el = this.renderer.domElement as HTMLElement & {
+        requestPointerLock?: (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void;
+      };
+      // Prefer raw unadjusted mouse input (bypasses Windows/Chromium pointer-lock acceleration & jump bugs!)
+      const res = el.requestPointerLock?.({ unadjustedMovement: true });
+      if (res && typeof (res as Promise<void>).catch === 'function') {
+        (res as Promise<void>).catch(() => {
+          try {
+            const fallback = el.requestPointerLock?.();
+            if (fallback && typeof (fallback as Promise<void>).catch === 'function') {
+              (fallback as Promise<void>).catch(() => {});
+            }
+          } catch {
+            // fallback drag look works automatically
+          }
+        });
       }
     } catch {
       // fallback drag look works automatically

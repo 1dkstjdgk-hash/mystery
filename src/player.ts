@@ -54,6 +54,7 @@ export class PlayerController {
   private velocity = new THREE.Vector3();
   private lookLag = new THREE.Vector2();
   private pointerLocked = false;
+  private ignoreLockFrames = 0; // Drops bogus Chromium cursor-recenter spikes right after pointer lock!
   private dragging = false;
   private lastDrag = new THREE.Vector2();
   private stepCallback: ((loud: boolean) => void) | null = null;
@@ -114,24 +115,50 @@ export class PlayerController {
     });
 
     document.addEventListener('pointerlockchange', () => {
-      this.pointerLocked = document.pointerLockElement !== null;
+      const locked = document.pointerLockElement !== null;
+      this.pointerLocked = locked;
+      this.dragging = false;
+      if (locked) {
+        // Ignore the first 2 mousemove frames after locking to eliminate Chromium center-warp spikes
+        this.ignoreLockFrames = 2;
+      }
     });
 
     document.addEventListener('mousemove', (e) => {
       if (!this.control) return;
       if (this.pointerLocked) {
-        this.applyMouseDelta(e.movementX, e.movementY);
+        if (this.ignoreLockFrames > 0) {
+          this.ignoreLockFrames--;
+          return;
+        }
+        const dx = e.movementX;
+        const dy = e.movementY;
+        // Filter out notorious Windows/Chromium pointer-lock recenter spikes (e.g. ±800~1920px in 1 frame!)
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+        if (Math.abs(dx) > 240 || Math.abs(dy) > 240) return;
+        this.applyMouseDelta(
+          THREE.MathUtils.clamp(dx, -110, 110),
+          THREE.MathUtils.clamp(dy, -110, 110)
+        );
       } else if (this.dragging) {
         const dx = e.clientX - this.lastDrag.x;
         const dy = e.clientY - this.lastDrag.y;
         this.lastDrag.set(e.clientX, e.clientY);
-        this.applyMouseDelta(dx, dy);
+        if (Math.abs(dx) > 240 || Math.abs(dy) > 240) return;
+        this.applyMouseDelta(
+          THREE.MathUtils.clamp(dx, -110, 110),
+          THREE.MathUtils.clamp(dy, -110, 110)
+        );
       }
+    });
+
+    window.addEventListener('contextmenu', (e) => {
+      if (this.control) e.preventDefault();
     });
 
     window.addEventListener('mousedown', (e) => {
       if (!this.control) return;
-      if (e.button === 2) {
+      if (e.button === 2 && !this.pointerLocked) {
         this.dragging = true;
         this.lastDrag.set(e.clientX, e.clientY);
       }
