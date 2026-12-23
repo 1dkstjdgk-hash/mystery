@@ -317,7 +317,7 @@ export class UnknownEntity {
 
       if (this.mode === 'chase') {
         target = player.hiddenLocker ? player.lastNoisePos : player.pos;
-        moveSpeed = Math.max(this.baseSpeed, 4.02) * legBonus;
+        moveSpeed = this.baseSpeed * legBonus;
       } else if (this.mode === 'stalk') {
         const seen = this.isSeenByPlayer(player, nav);
         if (!seen) {

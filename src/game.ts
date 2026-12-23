@@ -63,6 +63,7 @@ export class LastNightBridgeGame {
   private syncOverload = 0; // 0..1 two-way psychic feedback! Exceeding 1.0 alerts the Entity to your exact spot!
   private syncCooldown = 0;
   private syncActiveUI = false;
+  private interactCooldown = 0;
   private lockerPantTimer = 0;
   private heartbeatTimer = 0;
 
@@ -429,6 +430,11 @@ export class LastNightBridgeGame {
     this.paused = false;
     this.camTween = null;
     this.player.control = false;
+    this.player.shake = 0;
+    this.player.roll = 0;
+    this.player.syncing = false;
+    this.syncFocus = 0;
+    this.syncOverload = 0;
     this.player.clearKeys();
     this.ui.hideAllModals();
     this.ui.setHudVisible(true);
@@ -499,6 +505,11 @@ export class LastNightBridgeGame {
         if (this.flags.rel_1 && this.chapterHooks.refs.relic1) this.chapterHooks.refs.relic1.visible = false;
         if (this.flags.rel_2 && this.chapterHooks.refs.relic2) this.chapterHooks.refs.relic2.visible = false;
         if (this.flags.rel_3 && this.chapterHooks.refs.relic3) this.chapterHooks.refs.relic3.visible = false;
+      }
+      if (ch === 5) {
+        for (let i = 0; i < 3; i++) {
+          if (this.flags[`lan_${i}`]) this.chapterHooks.refs.lightLantern?.(i);
+        }
       }
     }
 
@@ -805,6 +816,15 @@ export class LastNightBridgeGame {
     this.audio.setLoop('drone', 0.25);
     this.audio.setLoop('wind', ch >= 4 ? 0.45 : 0.14);
     this.audio.setLoop('rain', ch >= 4 ? 0.55 : 0);
+
+    // Cleanly reset any residual trauma/shake/sync state before waking up in Bed 308!
+    this.player.shake = 0;
+    this.player.roll = 0;
+    this.player.syncing = false;
+    this.syncFocus = 0;
+    this.syncOverload = 0;
+    this.syncActiveUI = false;
+    this.ui.setSyncActive(false);
 
     // Lay player down on Bed 308 staring up at ceiling
     this.player.place(this.chapterHooks.bedPos, this.chapterHooks.bedLookYaw, 1.08);
@@ -1928,6 +1948,7 @@ export class LastNightBridgeGame {
           heavy: true,
           loud: true,
           act: async () => {
+            this.flags[`lan_${idx}`] = true;
             hooks.refs.lightLantern(idx);
             const litCount = hooks.refs.lit.filter(Boolean).length;
             this.audio.play('memory', 0.9, 1.05, true);
@@ -2261,10 +2282,18 @@ export class LastNightBridgeGame {
   }
 
   private triggerInteract(it: Interactable): void {
+    if (this.interactCooldown > 0) return;
+    this.interactCooldown = 0.28;
     if (it.loud) {
       this.player.emitNoise(0.85, it.pos);
       if (this.state.hasLost('ear') && this.entity.group.visible) {
-        this.audio.playHijackedEcho('metal', this.entity.distTo(this.player.pos), 0.8, 0.9);
+        this.audio.playHijackedEcho(
+          'metal',
+          this.entity.distTo(this.player.pos),
+          0.8,
+          0.9,
+          this.entity.group.position
+        );
       }
     }
     void it.act();
@@ -2319,8 +2348,10 @@ export class LastNightBridgeGame {
         this.state.hasLost('ear') ||
         this.state.hasLost('flashlight');
       this.syncCooldown = Math.max(0, this.syncCooldown - dt);
+      this.interactCooldown = Math.max(0, this.interactCooldown - dt);
       const wantsSync =
         this.player.control &&
+        !this.ui.modalOpen &&
         hasSyncSense &&
         this.syncCooldown <= 0 &&
         this.player.isKeyDown('KeyQ');
