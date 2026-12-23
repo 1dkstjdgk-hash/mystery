@@ -477,15 +477,15 @@ export class LastNightBridgeGame {
     // If jumping directly into Ch.3/4/5 from Chapter Select without prior thefts,
     // seed the story-paced senses (Ear/Eye/Flashlight) so Sensory Hijacking & Identity Erosion shine immediately!
     if (!resumeReality) {
-      if (ch === 3 && !this.state.hasLost('ear')) {
-        this.state.stealSpecificOrNext('ear');
+      if (ch === 3 && !this.state.hasLost('eye')) {
+        this.state.stealSpecificOrNext('eye');
       } else if (ch === 4) {
-        if (!this.state.hasLost('ear')) this.state.stealSpecificOrNext('ear');
-        if (!this.state.hasLost('eye')) this.state.stealSpecificOrNext('eye');
-      } else if (ch === 5) {
-        if (!this.state.hasLost('ear')) this.state.stealSpecificOrNext('ear');
         if (!this.state.hasLost('eye')) this.state.stealSpecificOrNext('eye');
         if (!this.state.hasLost('flashlight')) this.state.stealSpecificOrNext('flashlight');
+      } else if (ch === 5) {
+        if (!this.state.hasLost('eye')) this.state.stealSpecificOrNext('eye');
+        if (!this.state.hasLost('flashlight')) this.state.stealSpecificOrNext('flashlight');
+        if (!this.state.hasLost('ear')) this.state.stealSpecificOrNext('ear');
       }
       this.audio.setEarStolen(this.state.hasLost('ear'));
     }
@@ -2152,7 +2152,7 @@ export class LastNightBridgeGame {
     }
 
     if (ch === 2 && this.phase === 'dream') {
-      // Stepping deep into the central hydrotherapy hall triggers electrocution nightmare -> Reality Patch + guaranteed Ear hijack!
+      // Stepping deep into the central hydrotherapy hall triggers electrocution nightmare -> Reality Patch + Eye hijack (Sightjack Q)!
       if (cx >= 11 && cx <= 14 && cz <= 19) {
         void this.triggerRealityPatchHazard(
           'ch2_hall_flooded',
@@ -2161,29 +2161,8 @@ export class LastNightBridgeGame {
             this.audio.play('scream', 0.7, 0.85, true);
             this.lightning = 1.0;
             this.player.shake = 0.08;
-            this.ui.say('물속에서 전류가— 누군가 내 귓가에 손을 댔다!!', 1.6);
+            this.ui.say('물속에서 전류가— 어둠 속에서 손끝이 내 오른쪽 눈에 닿았다!!', 1.6);
             await this.wait(1.0);
-            this.player.shake = 0;
-          },
-          'ear'
-        );
-      }
-    }
-
-    if (ch === 3 && this.phase === 'dream') {
-      // Stepping into the Service Elevator triggers cable snap crash -> Reality Patch + guaranteed Right-Eye hijack!
-      if (cx >= 11 && cx <= 14 && cz <= 20) {
-        void this.triggerRealityPatchHazard(
-          'ch3_elevator_wrecked',
-          async () => {
-            this.audio.play('metal', 1.0, 0.7, true);
-            this.audio.play('rope_snap', 1.0, 0.85, true);
-            this.player.shake = 0.09;
-            this.ui.say('승강기 케이블이 끊어졌다— 어둠 속에서 손끝이 내 오른쪽 눈에 닿았다!!', 1.6);
-            for (let i = 0; i < 22; i++) {
-              this.player.pos.y -= 0.45;
-              await this.wait(0.04);
-            }
             this.player.shake = 0;
           },
           'eye'
@@ -2191,18 +2170,43 @@ export class LastNightBridgeGame {
       }
     }
 
+    if (ch === 3 && this.phase === 'dream') {
+      // Stepping into the Service Elevator triggers cable snap crash -> Reality Patch + Flashlight hijack!
+      if (cx >= 11 && cx <= 14 && cz <= 20) {
+        void this.triggerRealityPatchHazard(
+          'ch3_elevator_wrecked',
+          async () => {
+            this.audio.play('metal', 1.0, 0.7, true);
+            this.audio.play('rope_snap', 1.0, 0.85, true);
+            this.player.shake = 0.09;
+            this.ui.say('승강기 케이블이 끊어졌다— 손에서 손전등이 뜯겨 나갔다!!', 1.6);
+            for (let i = 0; i < 22; i++) {
+              this.player.pos.y -= 0.45;
+              await this.wait(0.04);
+            }
+            this.player.shake = 0;
+          },
+          'flashlight'
+        );
+      }
+    }
+
     if (ch === 4 && this.phase === 'dream') {
-      // Approaching the Main Iron Gate triggers the gate collapse crush trap -> Reality Patch!
+      // Approaching the Main Iron Gate triggers the gate collapse crush trap -> Reality Patch + Late-game Ear hijack!
       if (cx >= 13 && cx <= 17 && cz <= 10) {
-        void this.triggerRealityPatchHazard('ch4_gate_sealed', async () => {
-          this.audio.play('slam', 1.0, 0.75, true);
-          this.audio.play('thunder', 1.0, 0.9, true);
-          this.lightning = 1.0;
-          this.player.shake = 0.085;
-          this.ui.say('정문이 갑자기 무너져 내린다—!', 1.6);
-          await this.wait(1.05);
-          this.player.shake = 0;
-        });
+        void this.triggerRealityPatchHazard(
+          'ch4_gate_sealed',
+          async () => {
+            this.audio.play('slam', 1.0, 0.75, true);
+            this.audio.play('thunder', 1.0, 0.9, true);
+            this.lightning = 1.0;
+            this.player.shake = 0.085;
+            this.ui.say('정문이 무너져 내린다— 빗소리가 갑자기 뚝 끊겼다!!', 1.6);
+            await this.wait(1.05);
+            this.player.shake = 0;
+          },
+          'ear'
+        );
       }
     }
 

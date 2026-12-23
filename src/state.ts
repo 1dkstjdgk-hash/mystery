@@ -9,10 +9,10 @@ import {
 } from './types';
 
 export const BODY_PART_ORDER: BodyPartId[] = [
-  'ear',
   'eye',
   'flashlight',
   'leg',
+  'ear',
   'arm',
 ];
 
