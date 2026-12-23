@@ -43,6 +43,7 @@ export class UnknownEntity {
   private strideBlend = 0; // Smooth 0..1 animation blend for natural start/stop
   private chaseBlend = 0;  // Smooth 0..1 transition between calm patrol & predatory sprint
   private breathTimer = 0;
+  private freezeStareTimer = 0; // Uncanny silent pause & head-tilt when spotting you (no jumpscare!)
   private waypointIdx = 0;
   private alertTimer = 0;
   private pathTimer = 0;
@@ -181,6 +182,7 @@ export class UnknownEntity {
     this.velZ = 0;
     this.currentSpeed = 0;
     this.strideBlend = 0;
+    this.freezeStareTimer = 0;
     if (lookAt) this.face(lookAt);
   }
 
@@ -272,8 +274,12 @@ export class UnknownEntity {
         if (canSeePlayer) {
           this.mode = 'chase';
           this.alertTimer = 8.5;
-          this.audio.play('riser', 0.82, 1.0, true);
-          this.audio.play('jump1', 0.45, 0.92, true);
+          // ZERO jumpscare sting! Instead: a quiet, chilling low hum & silent uncanny pause as it locks onto you!
+          this.audio.play('riser', 0.32, 0.74, true);
+          this.audio.play3D('ghost_breath', this.group.position, player.pos, 18, 0.42);
+          if (dist > 5.2) {
+            this.freezeStareTimer = 0.72;
+          }
           this.onAlertCb?.('sight');
         } else {
           const hearRange = hasEar ? 28.0 : 12.5;
@@ -346,6 +352,20 @@ export class UnknownEntity {
 
       let desiredVx = 0;
       let desiredVz = 0;
+
+      // Uncanny silent stare: pauses motionless for ~0.7s while smoothly turning & tilting its pale blank head at you!
+      if (this.freezeStareTimer > 0) {
+        this.freezeStareTimer -= dt;
+        const desiredYaw = Math.atan2(
+          player.pos.x - this.group.position.x,
+          player.pos.z - this.group.position.z
+        );
+        let diff = desiredYaw - this.group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.group.rotation.y += diff * Math.min(1, dt * 6.5);
+        target = null;
+      }
 
       if (target) {
         // Direct smooth steering when line-of-sight is clear (eliminates robotic grid zigzagging!)
@@ -557,13 +577,16 @@ export class UnknownEntity {
       const headPitch = -(0.03 + ch * 0.22) * b + Math.sin(w * 2) * 0.025 * b;
       // Counter-yaw against torso twist so the face never wobbles away from you!
       const headYaw = -s * (0.07 + ch * 0.09) * b;
-      const headTilt = humanized
-        ? 0.05 + breath * 0.02
-        : this.mode === 'stalk'
-        ? 0.4 + breath * 0.035
-        : ch > 0.3
-        ? 0.14 + Math.sin(time * 6.5) * 0.045 // subtle unsettling micro-tilt while sprinting
-        : 0.26 + Math.sin(time * 0.9) * 0.05;
+      const headTilt =
+        this.freezeStareTimer > 0
+          ? 0.54 // Deep eerie silent head-tilt when it first spots you!
+          : humanized
+          ? 0.05 + breath * 0.02
+          : this.mode === 'stalk'
+          ? 0.42 + breath * 0.035
+          : ch > 0.3
+          ? 0.14 + Math.sin(time * 6.5) * 0.045
+          : 0.26 + Math.sin(time * 0.9) * 0.05;
 
       parts.Head.rotation.x = lerp(parts.Head.rotation.x, headPitch);
       parts.Head.rotation.y = lerp(parts.Head.rotation.y, headYaw);

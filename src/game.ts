@@ -688,11 +688,10 @@ export class LastNightBridgeGame {
       }
     }
 
-    // Dramatic time-rewind flash!
-    this.rewindEffect = 1.0;
-    this.audio.play('riser', 0.9, 1.35, true);
-    this.audio.play('bang', 0.95, 0.85, true);
-    await this.wait(0.45);
+    // Eerie time-rewind pull (no harsh bang jumpscare!)
+    this.rewindEffect = 0.85;
+    this.audio.play('riser', 0.42, 0.85, true);
+    await this.wait(0.55);
     this.ui.setFade(1);
     this.rewindEffect = 0;
     this.state.applyRealityPatch(patchId);
@@ -715,50 +714,50 @@ export class LastNightBridgeGame {
     const token = ++this.runToken;
     this.phase = 'cutscene';
     this.player.control = false;
+    // Sudden vacuum of silence — infinitely creepier than a loud jumpscare scream!
     this.audio.setLoop('chase', 0);
+    this.audio.setLoop('drone', 0.08);
 
-    // Close-up terrifying wraith grab & jaw unhinge!
+    // Uncanny silent encounter: Entity stops 1.35m in front of you and gazes calmly without screaming
     this.entity.group.visible = true;
     this.entity.mode = 'stand';
-    this.entity.setJawOpen(1.0);
     const toPlayer = this.player.pos.clone().sub(this.entity.group.position);
     toPlayer.y = 0;
     if (toPlayer.length() > 0.01) toPlayer.normalize();
-    this.entity.group.position.copy(this.player.pos).addScaledVector(toPlayer, -0.82);
+    this.entity.group.position.copy(this.player.pos).addScaledVector(toPlayer, -1.35);
     this.entity.face(this.player.pos);
-    this.player.lookAtPoint(
-      new THREE.Vector3(
-        this.entity.group.position.x,
-        1.68,
-        this.entity.group.position.z
-      )
-    );
 
-    // Steal next body part!
+    // Smoothly turn your gaze to meet its pale faceless stare (zero violent camera snap!)
+    const dx = this.entity.group.position.x - this.player.pos.x;
+    const dz = this.entity.group.position.z - this.player.pos.z;
+    const targetYaw = Math.atan2(-dx, -dz);
+    let yawDiff = targetYaw - this.player.yaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+
     const stolenPart = this.state.stealNextBodyPart();
-    this.bloodFlash = 1.0;
-    this.player.shake = 0.09;
-    this.audio.play('scream', 0.9, 1.0, true);
-    this.audio.play('tear', 0.85, 0.95, true);
+    this.bloodFlash = 0.24;
+    this.audio.play('whisper', 0.44, 0.82, true);
     if (stolenPart) {
-      this.audio.play(BODY_PARTS[stolenPart].cryAudio, 0.95, 1.0, true);
+      this.audio.play(BODY_PARTS[stolenPart].cryAudio, 0.48, 0.92, true);
     }
 
-    // Zoom camera in abruptly
-    const origFov = this.camera.fov;
-    this.camera.fov = 44;
-    this.camera.updateProjectionMatrix();
-    await this.wait(0.85);
-    this.camera.fov = origFov;
-    this.camera.updateProjectionMatrix();
-    this.player.shake = 0;
+    await this.tweenCam({ yaw: this.player.yaw + yawDiff, pitch: 0.06, roll: 0.03 }, 0.65);
     if (token !== this.runToken) return;
 
-    // Time rewind tear back to bed!
-    this.rewindEffect = 1.0;
-    this.audio.play('bang', 0.95, 0.9, true);
-    await this.wait(0.4);
+    // Cold heavy eyelids close slowly as it takes your sense
+    for (let i = 0; i < 14; i++) {
+      this.blinkEffect = (i / 13) * 0.92;
+      await this.wait(0.04);
+      if (token !== this.runToken) return;
+    }
+
+    // Quiet eerie time-rewind dissolve back to Bed 308 (no loud bang!)
+    this.rewindEffect = 0.75;
+    this.audio.play('riser', 0.36, 0.78, true);
+    await this.wait(0.45);
     this.ui.setFade(1);
+    this.blinkEffect = 0;
     this.rewindEffect = 0;
     this.entity.hide();
     await this.entity.refreshStolenTrophies();
@@ -1299,7 +1298,7 @@ export class LastNightBridgeGame {
         when: () => this.phase === 'reality',
         act: async () => {
           this.entity.hide();
-          this.audio.play('bang', 0.45);
+          this.audio.play('door', 0.45, 0.78);
           await this.travelTo(this.world.at(63, 30), 0, '지하 영안실을 통과해 건너편으로 가자');
         },
       });
@@ -1321,10 +1320,10 @@ export class LastNightBridgeGame {
             this.flags.checkedBridge = true;
             this.ui.say('다리가 정말 끊어져 있다. 낡아서가 아니다… 밧줄이 칼로 깨끗하게 잘려 있다.', 4.6);
             this.ui.setObjective('308호 사물함의 밧줄로 내려가거나 지하 연결통로로 우회하자');
-            // HIGH TENSION: Awaken an active patrolling Stalker inside the hospital hallway on your way back!
+            // HIGH TENSION (ZERO JUMPSCARE): Awaken an active patrolling Stalker inside the hospital hallway!
             if (!this.flags.ch1HallStalker) {
               this.flags.ch1HallStalker = true;
-              this.audio.play('slam', 0.85, 0.8);
+              this.audio.play('door', 0.42, 0.78);
               this.entity.waypoints = [
                 new THREE.Vector3(29, 0, 62),
                 new THREE.Vector3(29, 0, 82),
@@ -1414,11 +1413,11 @@ export class LastNightBridgeGame {
               this.ui.say(`이름표만 놓여 있다. ‘307호. ${this.state.dateString()} 추락. 시신 미발견.’`, 4.6);
             } else {
               this.flags.morgueKey = true;
-              this.audio.play('pick', 0.8);
-              this.audio.play('riser', 0.85, 1.05);
+              this.audio.play('pick', 0.65);
+              this.audio.play('scrape', 0.46, 0.85);
               this.entity.baseSpeed = 3.75;
               this.entity.showAt(this.world.at(63, 30), 'chase', this.player.pos);
-              this.ui.say('녹슨 철문 열쇠를 찾았다! ……뒤에서 무언가 바닥을 긁으며 달려온다!', 4.2, true);
+              this.ui.say('녹슨 철문 열쇠를 찾았다. ……저쪽 복도 끝에서 무언가 천천히 걸어오고 있다.', 4.2, true);
             }
           },
         });
@@ -2062,7 +2061,7 @@ export class LastNightBridgeGame {
       this.ui.say('“……하지 마. 그러지 마.”', 2.4, true);
       await this.wait(2.2);
       this.ui.setFade(1);
-      this.audio.play('bang', 0.9, 1, true);
+      this.audio.play('riser', 0.38, 0.75, true);
       await this.wait(1.6);
       this.phase = 'ending';
       this.ui.showEnding(
@@ -2149,10 +2148,10 @@ export class LastNightBridgeGame {
           this.flags.ch1Chase = true;
           this.entity.baseSpeed = 1.6;
           this.entity.showAt(new THREE.Vector3(29, 0, 91), 'chase', this.player.pos);
-          this.audio.play('bang', 0.9);
-          this.audio.setLoop('chase', 0.55);
-          this.ui.say('……뒤에서, 무언가가 문을 열고 나온다.', 3.4);
-          this.ui.setObjective('도망쳐! 다리 쪽으로 뛰어!');
+          this.audio.play('door', 0.48, 0.76);
+          this.audio.setLoop('chase', 0.42);
+          this.ui.say('……뒤에서, 308호 문이 천천히 열렸다.', 3.4);
+          this.ui.setObjective('다리 쪽으로 물러나자');
         }
         if (this.flags.ch1Chase) {
           this.entity.baseSpeed = cz <= 27 ? 4.2 : cz <= 32 ? 3.2 : 2.1;
@@ -2210,12 +2209,12 @@ export class LastNightBridgeGame {
         void this.triggerRealityPatchHazard(
           'ch2_hall_flooded',
           async () => {
-            this.audio.play('light_buzz', 1.0, 1.1, true);
-            this.audio.play('scream', 0.7, 0.85, true);
-            this.lightning = 1.0;
-            this.player.shake = 0.08;
-            this.ui.say('물속에서 전류가— 어둠 속에서 손끝이 내 오른쪽 눈에 닿았다!!', 1.6);
-            await this.wait(1.0);
+            this.audio.play('light_buzz', 0.48, 0.9, true);
+            this.audio.play('whisper', 0.42, 0.84, true);
+            this.lightning = 0.55;
+            this.player.shake = 0.025;
+            this.ui.say('물속에 전류가 흐른다…… 어둠 속에서 차가운 손끝이 내 오른쪽 눈꺼풀을 덮었다.', 2.2);
+            await this.wait(1.1);
             this.player.shake = 0;
           },
           'eye'
@@ -2229,10 +2228,10 @@ export class LastNightBridgeGame {
         void this.triggerRealityPatchHazard(
           'ch3_elevator_wrecked',
           async () => {
-            this.audio.play('metal', 1.0, 0.7, true);
-            this.audio.play('rope_snap', 1.0, 0.85, true);
-            this.player.shake = 0.09;
-            this.ui.say('승강기 케이블이 끊어졌다— 손에서 손전등이 뜯겨 나갔다!!', 1.6);
+            this.audio.play('metal', 0.5, 0.72, true);
+            this.audio.play('rope_snap', 0.48, 0.85, true);
+            this.player.shake = 0.028;
+            this.ui.say('승강기 케이블이 뚝 끊어졌다…… 어둠 속에서 손전등이 스르르 빠져나갔다.', 2.0);
             for (let i = 0; i < 22; i++) {
               this.player.pos.y -= 0.45;
               await this.wait(0.04);
@@ -2250,12 +2249,12 @@ export class LastNightBridgeGame {
         void this.triggerRealityPatchHazard(
           'ch4_gate_sealed',
           async () => {
-            this.audio.play('slam', 1.0, 0.75, true);
-            this.audio.play('thunder', 1.0, 0.9, true);
-            this.lightning = 1.0;
-            this.player.shake = 0.085;
-            this.ui.say('정문이 무너져 내린다— 빗소리가 갑자기 뚝 끊겼다!!', 1.6);
-            await this.wait(1.05);
+            this.audio.play('metal', 0.5, 0.68, true);
+            this.audio.play('thunder', 0.52, 0.85, true);
+            this.lightning = 0.5;
+            this.player.shake = 0.026;
+            this.ui.say('철문이 천천히 닫히며 무너진다…… 순간, 세상의 모든 빗소리가 뚝 끊겼다.', 2.2);
+            await this.wait(1.15);
             this.player.shake = 0;
           },
           'ear'
@@ -2263,72 +2262,32 @@ export class LastNightBridgeGame {
       }
     }
 
-    // Unpredictable psychological dread events during exploration (knocks, behind-ear whispers, sudden 1.8s blackouts!)
+    // Subtle psychological dread cues during exploration (ZERO jumpscare bangs or sudden blackouts!)
     if (this.phase === 'reality' && this.player.control) {
       this.ambientScareTimer -= dt;
       if (this.ambientScareTimer <= 0) {
-        this.ambientScareTimer = 11 + Math.random() * 11;
-        const sounds = ['whisper', 'creak', 'knock', 'w_back', 'w_dont', 'ghost_scream_far', 'blood_drip', 'slam'];
+        this.ambientScareTimer = 14 + Math.random() * 14;
+        const sounds = ['whisper', 'creak', 'knock', 'w_back', 'w_dont', 'blood_drip'];
         const pick = sounds[Math.floor(Math.random() * sounds.length)];
-        const sidePan = (Math.random() > 0.5 ? 1 : -1) * (0.65 + Math.random() * 0.35);
-        this.audio.play(pick, 0.42, 0.85 + Math.random() * 0.22, false, sidePan);
-      }
-
-      // Periodic sudden short hallway blackout & whisper scare when exploring indoors!
-      const kNow = this.world.kindAt(this.player.pos);
-      if (kNow === '.' || kNow === 'm' || kNow === 's' || kNow === 'c') {
-        this.dreadBlackoutTimer -= dt;
-        if (this.dreadBlackoutTimer <= 0 && !this.world.blackout) {
-          this.dreadBlackoutTimer = 28 + Math.random() * 20;
-          void this.runMicroBlackoutDread();
-        }
+        const sidePan = (Math.random() > 0.5 ? 1 : -1) * (0.62 + Math.random() * 0.35);
+        this.audio.play(pick, 0.28, 0.84 + Math.random() * 0.16, false, sidePan);
       }
     }
-  }
-
-  private async runMicroBlackoutDread(): Promise<void> {
-    const token = this.runToken;
-    this.audio.play('light_die', 0.65, 0.92);
-    this.world.blackout = true;
-    this.player.flashFlicker = 0.25;
-    await this.wait(0.35);
-    if (token !== this.runToken) return;
-    this.player.flashFlicker = 0.85;
-    await this.wait(0.2);
-    if (token !== this.runToken) return;
-    this.player.flashFlicker = 0.1;
-    const sidePan = Math.random() > 0.5 ? 0.85 : -0.85;
-    this.audio.play('whisper', 0.6, 0.88, false, sidePan);
-    await this.wait(1.1);
-    if (token !== this.runToken) return;
-    this.player.flashFlicker = 1.0;
-    this.world.blackout = false;
   }
 
   private async runTunnelBlackoutScare(): Promise<void> {
     const token = this.runToken;
-    this.world.blackout = true;
-    for (let i = 0; i < 5; i++) {
-      this.player.flashFlicker = i % 2 === 0 ? 0.1 : 0.75;
-      await this.wait(0.11);
-      if (token !== this.runToken) return;
-    }
-    this.player.flashFlicker = 0;
-    this.ui.say('손전등이……', 1.5);
-    await this.wait(1.4);
+    // Uncanny distant silent apparition — NO blackout, NO close pop-in, NO red flash!
+    this.player.flashFlicker = 0.68;
+    const farZ = Math.max(32.5, this.player.pos.z - 10.5);
+    this.entity.showAt(new THREE.Vector3(85, 0, farZ), 'stand', this.player.pos);
+    this.audio.play('whisper', 0.34, 0.85);
+    this.ui.say('……저 멀리 배수로 끝에 누군가 가만히 서서 나를 보고 있다.', 3.2);
+    await this.wait(2.2);
     if (token !== this.runToken) return;
-    this.entity.showAt(new THREE.Vector3(85, 0, Math.max(41.5, this.player.pos.z - 3.6)), 'stand', this.player.pos);
-    this.player.flashFlicker = 1;
-    this.bloodFlash = 0.55;
-    this.audio.play('whisper', 0.95);
-    await this.wait(0.75);
-    if (token !== this.runToken) return;
-    this.player.flashFlicker = 0;
-    await this.wait(0.5);
     this.entity.hide();
-    this.player.flashFlicker = 1;
-    this.world.blackout = false;
-    this.ui.say('……잡으려는 게 아니었다. 손을 뻗어 나를 막으려는 것처럼 보였다.', 4.4, true);
+    this.player.flashFlicker = 1.0;
+    this.ui.say('눈을 깜빡인 사이 사라졌다. ……잡으려는 게 아니라, 그쪽을 막아선 것처럼 보였다.', 4.4, true);
   }
 
   private handlePlayerStep(loud: boolean): void {
@@ -2473,17 +2432,12 @@ export class LastNightBridgeGame {
         }
 
         if (this.syncOverload >= 1.0) {
-          // MUTUAL RESONANCE BACKFIRE! Entity feels you peeking through its skull!
+          // MUTUAL RESONANCE BACKFIRE (Chilling quiet realization — zero jumpscare flash!)
           this.syncOverload = 0;
           this.syncCooldown = 2.6;
-          this.bloodFlash = 0.62;
-          this.player.shake = 0.04;
-          setTimeout(() => {
-            this.player.shake = 0;
-          }, 350);
-          this.audio.play('riser', 0.85, 1.2, true);
-          this.audio.play('whisper', 1.0, 0.88, true);
-          this.ui.say('“……거기서 내 감각으로 훔쳐보고 있었구나.”', 3.4, true);
+          this.bloodFlash = 0.26;
+          this.audio.play('whisper', 0.48, 0.84, true);
+          this.ui.say('“……거기서 내 감각으로 훔쳐보고 있었구나.”', 3.6, true);
           if (this.entity.group.visible && this.entity.mode !== 'stand') {
             this.entity.investigateTarget = this.player.pos.clone();
             this.entity.mode = this.player.hiddenLocker ? 'investigate' : 'chase';
@@ -2655,37 +2609,37 @@ export class LastNightBridgeGame {
     const outdoor = k === ',' || k === 'b' || k === 'g';
     const ch = this.state.data.chapter;
 
-    // Deep, oppressive horror darkness & thick fog so your flashlight cone is your ONLY lifeline!
-    let fogHex = 0x030407;
-    let fogDensity = 0.068;
-    let ambHex = 0x101520;
-    let ambInt = 0.28;
+    // Legible, cold misty horror atmosphere — you can ALWAYS see rooms, doors & silhouettes clearly!
+    let fogHex = 0x0a1019;
+    let fogDensity = 0.036;
+    let ambHex = 0x263245;
+    let ambInt = 0.66;
 
     if (this.phase === 'dream') {
-      fogHex = outdoor ? 0x050814 : 0x020305;
-      fogDensity = outdoor ? 0.048 : 0.072;
-      ambHex = outdoor ? 0x1a243b : 0x0d1018;
-      ambInt = outdoor ? 0.48 : 0.24;
+      fogHex = outdoor ? 0x0d1526 : 0x090e18;
+      fogDensity = outdoor ? 0.028 : 0.038;
+      ambHex = outdoor ? 0x2f405c : 0x222c3e;
+      ambInt = outdoor ? 0.78 : 0.6;
     } else if (ch >= 4) {
-      fogHex = 0x060a14;
-      fogDensity = outdoor ? 0.048 : 0.066;
-      ambHex = 0x1a2538;
-      ambInt = outdoor ? 0.48 : 0.3;
+      fogHex = 0x0e1624;
+      fogDensity = outdoor ? 0.028 : 0.036;
+      ambHex = 0x31425b;
+      ambInt = outdoor ? 0.82 : 0.66;
     } else if (k === 'm' || k === 'c') {
-      fogHex = 0x040b10;
-      fogDensity = 0.07;
-      ambHex = 0x10202a;
-      ambInt = 0.3;
+      fogHex = 0x0b171f;
+      fogDensity = 0.04;
+      ambHex = 0x243b49;
+      ambInt = 0.64;
     } else if (outdoor) {
-      fogHex = 0x12171d;
-      fogDensity = 0.052;
-      ambHex = 0x2c3642;
-      ambInt = 0.52;
+      fogHex = 0x1a222c;
+      fogDensity = 0.03;
+      ambHex = 0x425062;
+      ambInt = 0.85;
     } else {
-      fogHex = 0x040609;
-      fogDensity = 0.064;
-      ambHex = 0x141820;
-      ambInt = 0.32;
+      fogHex = 0x0c1118;
+      fogDensity = 0.035;
+      ambHex = 0x2a3342;
+      ambInt = 0.68;
     }
 
     this.fog.color.lerp(new THREE.Color(fogHex), Math.min(1, dt * 3));
@@ -2693,39 +2647,32 @@ export class LastNightBridgeGame {
     (this.scene.background as THREE.Color).copy(this.fog.color);
     this.ambientLight.color.lerp(new THREE.Color(ambHex), Math.min(1, dt * 3));
     this.ambientLight.intensity += (ambInt - this.ambientLight.intensity) * Math.min(1, dt * 3);
-    this.moonDirLight.intensity = outdoor ? (ch >= 4 ? 0.65 : 0.45) : 0.05;
+    this.moonDirLight.intensity = outdoor ? (ch >= 4 ? 0.92 : 0.72) : 0.14;
 
-    // Storm lightning flashes in Chapter 4 & 5!
+    // Storm lightning flashes in Chapter 4 & 5 (soft distant rumble, never harsh flashbang)
     if (this.world.rainEnabled && outdoor) {
       this.lightningTimer -= dt;
       if (this.lightningTimer <= 0) {
-        this.lightningTimer = 9 + Math.random() * 14;
-        this.lightning = 1.0;
-        this.audio.play('thunder', 0.72, 0.85 + Math.random() * 0.25);
+        this.lightningTimer = 11 + Math.random() * 15;
+        this.lightning = 0.45;
+        this.audio.play('thunder', 0.48, 0.82 + Math.random() * 0.18);
       }
     }
-    this.lightning = Math.max(0, this.lightning - dt * 2.8);
+    this.lightning = Math.max(0, this.lightning - dt * 2.2);
     this.bloodFlash = Math.max(0, this.bloodFlash - dt * 1.1);
 
-    // Proximity fear, flashlight electrical interference & Heartbeat!
+    // Proximity fear, smooth cold flashlight dim (no sharp glitch flash!) & Heartbeat!
     let targetFear = 0;
     this.flashBuzzCooldown = Math.max(0, this.flashBuzzCooldown - dt);
     if (this.entity.group.visible && this.entity.mode !== 'stand') {
       const dist = this.entity.distTo(this.player.pos);
       targetFear = THREE.MathUtils.clamp(1 - dist / 16.5, 0, 1);
-      this.audio.setLoop('chase', this.entity.mode === 'chase' ? 0.62 : targetFear * 0.42);
-      // Flashlight sputters & buzzes ominously whenever the Entity creeps within 9m!
-      if (!this.world.blackout && dist < 9.5) {
-        const proximity = 1 - dist / 9.5;
-        const glitch =
-          Math.sin(this.elapsed * 29) * Math.sin(this.elapsed * 11.3) > 0.72 - proximity * 0.35
-            ? 0.18
-            : 1.0;
-        this.player.flashFlicker = glitch;
-        if (glitch < 0.5 && this.flashBuzzCooldown <= 0) {
-          this.flashBuzzCooldown = 1.6;
-          this.audio.play('light_buzz', 0.38 * proximity, 0.9 + Math.random() * 0.2);
-        }
+      this.audio.setLoop('chase', this.entity.mode === 'chase' ? 0.45 : targetFear * 0.32);
+      // Smooth cold presence gently dims the flashlight without flashing blind
+      if (!this.world.blackout && dist < 10.0) {
+        const proximity = 1 - dist / 10.0;
+        const smoothDim = 1.0 - proximity * 0.24 + Math.sin(this.elapsed * 7.5) * 0.04 * proximity;
+        this.player.flashFlicker = Math.max(0.68, smoothDim);
       } else if (!this.world.blackout) {
         this.player.flashFlicker = 1.0;
       }

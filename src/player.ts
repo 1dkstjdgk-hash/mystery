@@ -71,14 +71,14 @@ export class PlayerController {
     this.assets = assets;
     this.state = state;
 
-    // Main horror flashlight spotlight attached IN FRONT of the hand lens so it illuminates rooms dramatically
-    this.flashlight = new THREE.SpotLight(0xfff0d8, 42.0, 32, Math.PI / 4.8, 0.62, 1.45);
+    // Main horror flashlight spotlight attached IN FRONT of the hand lens — crisp, wide, legible beam!
+    this.flashlight = new THREE.SpotLight(0xfff2dc, 58.0, 38, Math.PI / 4.2, 0.68, 1.3);
     this.flashlight.position.set(0.22, -0.18, -0.62);
     this.flashlight.castShadow = true;
     this.flashlight.shadow.mapSize.set(1024, 1024);
     this.flashlight.shadow.bias = -0.0008;
     this.flashlight.shadow.camera.near = 0.12;
-    this.flashlight.shadow.camera.far = 32;
+    this.flashlight.shadow.camera.far = 38;
 
     this.flashlightTarget = new THREE.Object3D();
     this.flashlightTarget.position.set(0, -0.05, -6);
@@ -86,9 +86,9 @@ export class PlayerController {
     this.camera.add(this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
-    // Soft close ambient bounce light for hand & nearby walls (keeps hand realistic & moody)
-    this.fillLight = new THREE.PointLight(0xffe8cc, 1.4, 7.5, 1.5);
-    this.fillLight.position.set(-0.08, 0.12, -0.15);
+    // Soft ambient bounce light around player so walls, doors, and signs stay clearly readable
+    this.fillLight = new THREE.PointLight(0xdce6f5, 2.6, 11.0, 1.35);
+    this.fillLight.position.set(-0.08, 0.14, -0.15);
     this.camera.add(this.fillLight);
 
     // First-person hand model holder
@@ -363,24 +363,23 @@ export class PlayerController {
     const wantsFlash = this.flashOn && !this.hiddenLocker && (this.held === 'flash' || lostFlash);
     if (wantsFlash) {
       if (lostFlash) {
-        // Broken weak flickering emergency light
-        const sputter =
-          Math.sin(time * 23) * Math.sin(time * 7.3) > 0.72 ? 0.15 : 0.85 + Math.sin(time * 13) * 0.12;
-        this.flashlight.intensity = 9.0 * this.flashFlicker * sputter;
-        this.flashlight.distance = 11.5;
-        this.flashlight.angle = Math.PI / 6.2;
-        this.flashlight.color.setHex(0xd8a888);
-        this.fillLight.intensity = 0.45 * this.flashFlicker * sputter;
+        // Weak dim emergency penlight — eerie & narrow, but still clearly navigable!
+        const sway = 0.88 + Math.sin(time * 5.2) * 0.1;
+        this.flashlight.intensity = 18.0 * this.flashFlicker * sway;
+        this.flashlight.distance = 17.0;
+        this.flashlight.angle = Math.PI / 5.4;
+        this.flashlight.color.setHex(0xdcb498);
+        this.fillLight.intensity = 1.25 * this.flashFlicker;
       } else {
-        this.flashlight.intensity = 42.0 * this.flashFlicker;
-        this.flashlight.distance = 32;
-        this.flashlight.angle = Math.PI / 4.8;
-        this.flashlight.color.setHex(0xfff0d8);
-        this.fillLight.intensity = 1.65 * this.flashFlicker;
+        this.flashlight.intensity = 58.0 * this.flashFlicker;
+        this.flashlight.distance = 38;
+        this.flashlight.angle = Math.PI / 4.2;
+        this.flashlight.color.setHex(0xfff2dc);
+        this.fillLight.intensity = 2.6 * this.flashFlicker;
       }
     } else {
       this.flashlight.intensity = 0;
-      this.fillLight.intensity = 0.35;
+      this.fillLight.intensity = 0.95;
     }
 
     // Smooth hand sway + sprint stride swing + tremor when Arm is lost!

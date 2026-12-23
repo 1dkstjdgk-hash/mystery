@@ -656,9 +656,9 @@ export class WorldBuilder implements GridNav {
     withFixture = false,
     fixtureYaw = 0
   ): LightSpec {
-    // Moody, claustrophobic horror pool lighting (leaves deep dark corners for your flashlight!)
-    const physicalEnergy = energy * 2.6;
-    const light = new THREE.PointLight(colorHex, physicalEnergy, distance * 1.12, 1.6);
+    // Legible, cold atmospheric hospital lighting (clear corridors with moody dark corners)
+    const physicalEnergy = energy * 5.2;
+    const light = new THREE.PointLight(colorHex, physicalEnergy, distance * 1.38, 1.3);
     light.position.copy(pos);
     light.castShadow = false;
     this.root.add(light);
@@ -754,7 +754,7 @@ export class WorldBuilder implements GridNav {
       }
     }
 
-    // Flickering fluorescent / lantern lights — WILDLY sputter & die when the Entity walks near them!
+    // Atmospheric fluorescent / lantern lights — smoothly dim & softly quiver when the Entity nears (NO harsh blackout strobe!)
     for (const l of this.lights) {
       const on = l.when() && !this.blackout;
       if (!on) {
@@ -764,20 +764,21 @@ export class WorldBuilder implements GridNav {
       }
       if (l.glowMesh) l.glowMesh.visible = true;
       let k = 1.0;
-      let effFlicker = l.flicker;
+      let proximityDim = 1.0;
       if (entityPos) {
         const dEnt = l.light.position.distanceTo(entityPos);
-        if (dEnt < 10.5) {
-          effFlicker = Math.max(effFlicker, 0.55 + (1 - dEnt / 10.5) * 0.45);
+        if (dEnt < 11.5) {
+          const p = 1 - dEnt / 11.5;
+          // Cold presence drains brightness smoothly down to ~42% with a subtle eerie hum
+          proximityDim = 1.0 - p * 0.52 + Math.sin(time * 9.5 + l.seed) * 0.06 * p;
         }
       }
-      if (effFlicker > 0) {
-        const q = time * (entityPos ? 13.0 : 8.5) + l.seed;
-        const n = Math.sin(q) * Math.sin(q * 2.31 + 1.0) * Math.sin(q * 0.37);
-        k = 1.0 - effFlicker * Math.max(0, n) * 1.7;
-        if (effFlicker > 0.65 && Math.sin(q * 0.27) > 0.85) k = 0.02;
+      if (l.flicker > 0) {
+        const q = time * 6.5 + l.seed;
+        const n = Math.sin(q) * Math.sin(q * 2.13 + 1.0) * Math.sin(q * 0.37);
+        k = 1.0 - l.flicker * Math.max(0, n) * 0.72;
       }
-      l.light.intensity = l.baseEnergy * Math.max(0, k);
+      l.light.intensity = l.baseEnergy * Math.max(0.32, k * proximityDim);
     }
 
     // Keep dust centered around player

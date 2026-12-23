@@ -126,13 +126,15 @@ const HORROR_SHADER = {
       float luma = dot(col, vec3(0.299, 0.587, 0.114));
       float totalDesat = clamp(uDesat + uErosion * 0.28, 0.0, 0.65);
       col = mix(col, vec3(luma) * vec3(0.92, 0.96, 1.03), totalDesat);
-      // Safe contrast S-curve
-      col = mix(col, col * col * (3.0 - 2.0 * col), 0.2);
+      // Gentle shadow lift so corridors stay clearly legible while keeping cold psychological dread
+      col = pow(clamp(col, 0.0, 1.0), vec3(0.92));
+      // Subtle filmic contrast
+      col = mix(col, col * col * (3.0 - 2.0 * col), 0.12);
 
-      // Vignette
-      float vigStrength = 1.12 + uFear * 0.52 + uEarLost * 0.26 * uHeartbeat + uSyncFocus * 0.28;
+      // Soft atmospheric vignette (never blinds the screen)
+      float vigStrength = 0.72 + uFear * 0.44 + uEarLost * 0.22 * uHeartbeat + uSyncFocus * 0.24;
       float vig = clamp(1.0 - dot(centered, centered) * vigStrength, 0.0, 1.0);
-      col *= pow(vig, 0.84);
+      col *= pow(vig, 0.72);
 
       // Fear & blood red edge tint
       float bloodAmt = clamp(uBloodFlash + max(0.0, uFear - 0.38) * 0.72 * (0.7 + 0.3 * uHeartbeat), 0.0, 1.0);
