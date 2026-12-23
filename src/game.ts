@@ -2406,7 +2406,7 @@ export class LastNightBridgeGame {
         this.player.isKeyDown('KeyQ');
 
       this.player.syncing = wantsSync;
-      this.syncFocus += ((wantsSync ? 1 : 0) - this.syncFocus) * Math.min(1, dt * 6.5);
+      this.syncFocus += ((wantsSync ? 1 : 0) - this.syncFocus) * Math.min(1, dt * 14.0);
       this.audio.setListenerTransform(this.player.pos, this.player.yaw);
       this.audio.setAtmosphericState(this.fear, this.syncFocus, this.syncOverload);
 
@@ -2454,8 +2454,26 @@ export class LastNightBridgeGame {
         this.syncBlink = 1.0;
         this.audio.play('eyes_open', 0.45, wantsSync ? 0.9 : 1.15, true);
       }
-      this.syncBlink = Math.max(0, this.syncBlink - dt * 5.2);
-      this.ui.setSyncOverload(this.syncOverload, this.syncCooldown > 0.2);
+      this.syncBlink = Math.max(0, this.syncBlink - dt * 5.8);
+      let liveSyncLabel: string | undefined;
+      if (wantsSync) {
+        if (!this.entity.group.visible) {
+          liveSyncLabel = '저쪽의 시선이 아직 닿지 않는다';
+        } else if (this.state.hasLost('eye')) {
+          const info = this.entity.getPlayerRelativeInfo(this.player.pos);
+          const m = Math.max(1, Math.round(info.dist));
+          const dirText =
+            info.rel === 'front'
+              ? '당신 방향을 보고 있다'
+              : info.rel === 'left'
+              ? '내 위치: 왼쪽 ◀'
+              : info.rel === 'right'
+              ? '내 위치: 오른쪽 ▶'
+              : '내 위치: 뒤쪽 ▼';
+          liveSyncLabel = `존재의 시야 · ${m}m · ${dirText}`;
+        }
+      }
+      this.ui.setSyncOverload(this.syncOverload, this.syncCooldown > 0.2, liveSyncLabel);
 
       // Organic Story Discovery Beat #5: Flashlight Paradox (first time a hidden truth inscription glows!)
       if (!this.storyDiscovered.flashlightParadox && this.state.hasLost('flashlight')) {
@@ -2511,7 +2529,7 @@ export class LastNightBridgeGame {
       }
     }
 
-    // 2) Right-Eye Entity Vision real-time camera render (you literally see YOURSELF through the Entity's eyes!)
+    // 2) Right-Eye Entity Vision real-time camera render (you literally see YOUR crimson heartbeat silhouette even through walls!)
     const renderEntityEye =
       this.state.hasLost('eye') &&
       this.entity.group.visible &&
@@ -2520,7 +2538,7 @@ export class LastNightBridgeGame {
     if (renderEntityEye) {
       const prevShellVis = this.entity.playerShell.visible;
       const prevHandVis = this.player.handGroup.visible;
-      this.entity.playerShell.visible = !this.player.hiddenLocker;
+      this.entity.playerShell.visible = true;
       this.player.handGroup.visible = false;
       this.entity.setEyeRenderGlow(true);
       this.renderer.setRenderTarget(this.post.entityRenderTarget);

@@ -31,6 +31,8 @@ export class UnknownEntity {
   private playerShellMats: THREE.MeshStandardMaterial[] = [];
   private shellHeartCore: THREE.Mesh | null = null;
   private shellHeartLight: THREE.PointLight | null = null;
+  private sightjackAura: THREE.Group | null = null;
+  private sightjackRing: THREE.Mesh | null = null;
 
   private rig: FacelessEntityRig | null = null;
   private entityEyeGlowLight: THREE.PointLight;
@@ -64,20 +66,21 @@ export class UnknownEntity {
     this.audio = audio;
     this.group.visible = false;
 
-    // Real-time 3D camera mounted inside the Entity's head looking forward (+Z) — matches viewport aspect!
+    // Real-time 3D camera mounted at Entity's looming 2.02m height, angled slightly downward over corridors!
     this.entityCamera = new THREE.PerspectiveCamera(
-      70,
+      76,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.08,
       95
     );
-    this.entityCamera.position.set(0, 1.98, 0.22);
-    this.entityCamera.rotation.y = Math.PI;
+    this.entityCamera.position.set(0, 2.02, 0.30);
+    this.entityCamera.rotation.order = 'YXZ';
+    this.entityCamera.rotation.set(-0.09, Math.PI, 0);
     this.group.add(this.entityCamera);
 
-    // Subtle cold illumination ONLY enabled during offscreen Entity Sightjack pass
-    this.entityEyeGlowLight = new THREE.PointLight(0xb8cadc, 3.2, 16, 1.4);
-    this.entityEyeGlowLight.position.set(0, 1.96, 0.45);
+    // Crisp cold nocturnal night-vision illumination ONLY enabled during offscreen Entity Sightjack pass
+    this.entityEyeGlowLight = new THREE.PointLight(0xb2d4f0, 16.0, 34, 1.1);
+    this.entityEyeGlowLight.position.set(0, 2.0, 0.55);
     this.entityEyeGlowLight.visible = false;
     this.group.add(this.entityEyeGlowLight);
 
@@ -88,12 +91,14 @@ export class UnknownEntity {
 
     scene.add(this.group);
 
-    // Build haunting shadowed player silhouette + pulsing crimson heart core
+    // Build haunting shadowed player silhouette + through-wall crimson heartbeat aura for Sightjack
     const shell = buildSmoothPlayerShell();
     this.playerShell.add(shell.group);
     this.playerShellMats = shell.materials;
     this.shellHeartCore = shell.heartCore;
     this.shellHeartLight = shell.heartLight;
+    this.sightjackAura = shell.sightjackAura;
+    this.sightjackRing = shell.sightjackRing;
     this.playerShell.visible = false;
     scene.add(this.playerShell);
   }
@@ -109,12 +114,17 @@ export class UnknownEntity {
     const scaleY = player.crouching ? 0.72 : 1.0;
     this.playerShell.scale.set(1, scaleY, 1);
 
-    // Pulse the living crimson heartbeat inside your shadowed silhouette!
+    // Pulse the living crimson heartbeat inside your shadowed silhouette + Sightjack X-ray ring!
     if (this.shellHeartCore && this.shellHeartLight) {
       const s = 0.85 + heartPulse * 0.55;
       this.shellHeartCore.scale.setScalar(s);
-      (this.shellHeartCore.material as THREE.MeshBasicMaterial).opacity = 0.42 + heartPulse * 0.52;
+      (this.shellHeartCore.material as THREE.MeshBasicMaterial).opacity = 0.65 + heartPulse * 0.35;
       this.shellHeartLight.intensity = 1.6 + heartPulse * 3.2;
+    }
+    if (this.sightjackRing) {
+      const ringScale = 0.95 + heartPulse * 0.65;
+      this.sightjackRing.scale.setScalar(ringScale);
+      (this.sightjackRing.material as THREE.MeshBasicMaterial).opacity = 0.35 + heartPulse * 0.45;
     }
 
     // Identity Erosion visual effect on YOUR OWN reflection: grows more translucent as senses transfer!
@@ -168,6 +178,37 @@ export class UnknownEntity {
 
   public setEyeRenderGlow(on: boolean): void {
     this.entityEyeGlowLight.visible = on;
+    // Hide the Entity's own head/hair/mist during offscreen Sightjack pass so the lens is 100% unobstructed!
+    if (this.rig) {
+      this.rig.root.visible = !on;
+    }
+    // Show through-wall pulsing crimson player silhouette ONLY during Sightjack (never in Room 308 Mirror!)
+    if (this.sightjackAura) {
+      this.sightjackAura.visible = on;
+    }
+  }
+
+  /** Computes player's relative direction inside the Entity's field of view for crisp Sightjack spatial orientation */
+  public getPlayerRelativeInfo(playerPos: THREE.Vector3): {
+    dist: number;
+    rel: 'front' | 'left' | 'right' | 'back';
+  } {
+    const dx = playerPos.x - this.group.position.x;
+    const dz = playerPos.z - this.group.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.01) return { dist: 0, rel: 'front' };
+    // Entity faces +Z in local space => world forward is (sin(yaw), cos(yaw))
+    const yaw = this.group.rotation.y;
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    const nx = dx / dist;
+    const nz = dz / dist;
+    const dot = fx * nx + fz * nz;
+    // Camera right vector when looking along (fx, fz) is (-fz, fx)
+    const rightDot = -fz * nx + fx * nz;
+    if (dot > 0.52) return { dist, rel: 'front' };
+    if (dot < -0.52) return { dist, rel: 'back' };
+    return { dist, rel: rightDot >= 0 ? 'right' : 'left' };
   }
 
   public showAt(pos: THREE.Vector3, mode: EntityMode = 'stand', lookAt?: THREE.Vector3): void {

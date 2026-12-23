@@ -502,6 +502,8 @@ export function buildSmoothPlayerShell(): {
   materials: THREE.MeshStandardMaterial[];
   heartCore: THREE.Mesh;
   heartLight: THREE.PointLight;
+  sightjackAura: THREE.Group;
+  sightjackRing: THREE.Mesh;
 } {
   const group = new THREE.Group();
   const materials: THREE.MeshStandardMaterial[] = [];
@@ -558,22 +560,69 @@ export function buildSmoothPlayerShell(): {
     group.add(leg);
   }
 
-  // Subtle living crimson heartbeat glow inside the chest (visible when the Entity looks at you!)
+  // Living crimson heartbeat core (visible through walls during Q Sightjack!)
   const heartMat = new THREE.MeshBasicMaterial({
-    color: 0xcc1e22,
+    color: 0xff2832,
     transparent: true,
-    opacity: 0.75,
+    opacity: 0.9,
     depthTest: false,
+    depthWrite: false,
+    fog: false,
   });
-  const heartCore = new THREE.Mesh(new THREE.SphereGeometry(0.048, 16, 12), heartMat);
-  heartCore.position.set(0.03, 1.32, 0.06);
+  const heartCore = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), heartMat);
+  heartCore.position.set(0, 1.32, 0);
+  heartCore.renderOrder = 999;
   group.add(heartCore);
 
   const heartLight = new THREE.PointLight(0xd92626, 2.4, 3.2, 1.6);
   heartLight.position.set(0.03, 1.32, 0.24);
   group.add(heartLight);
 
-  return { group, materials, heartCore, heartLight };
+  // THROUGH-WALL CRIMSON SOUL SILHOUETTE (ONLY enabled inside Entity's Sightjack pass — NEVER in Mirror!)
+  // Lets you immediately recognize YOUR OWN position & posture even behind hospital walls!
+  const sightjackAura = new THREE.Group();
+  sightjackAura.visible = false;
+  const xrayMat = new THREE.MeshBasicMaterial({
+    color: 0xe02834,
+    transparent: true,
+    opacity: 0.34,
+    depthTest: false,
+    depthWrite: false,
+    fog: false,
+  });
+  const xTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.56, 8, 16), xrayMat);
+  xTorso.position.set(0, 1.24, 0);
+  xTorso.renderOrder = 997;
+  sightjackAura.add(xTorso);
+
+  const xHead = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 14), xrayMat);
+  xHead.position.set(0, 1.74, 0);
+  xHead.renderOrder = 997;
+  sightjackAura.add(xHead);
+
+  const xLegs = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.58, 6, 12), xrayMat);
+  xLegs.position.set(0, 0.48, 0);
+  xLegs.renderOrder = 997;
+  sightjackAura.add(xLegs);
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xff3b42,
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+    fog: false,
+  });
+  const sightjackRing = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.36, 32), ringMat);
+  sightjackRing.rotation.x = -Math.PI / 2;
+  sightjackRing.position.set(0, 0.08, 0);
+  sightjackRing.renderOrder = 998;
+  sightjackAura.add(sightjackRing);
+
+  group.add(sightjackAura);
+
+  return { group, materials, heartCore, heartLight, sightjackAura, sightjackRing };
 }
 
 /**

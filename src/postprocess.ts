@@ -77,36 +77,44 @@ const HORROR_SHADER = {
       col = clamp(col, 0.0, 1.0);
 
       // =========================================================================
-      // SIREN-STYLE FULL-SCREEN SIGHTJACK ("눈 깜빡임 전체 시야 전환")
-      // - Normal (uSyncFocus == 0): ZERO split-screen lines! If Right Eye is stolen, just a clean,
-      //   subtle monocular shadow along the far-right margin (natural missing-eye feel).
-      // - Holding Q (uSyncFocus -> 1): Clean 100% FULL-SCREEN nocturnal Entity perspective!
-      //   Cold silver-slate filmic grade + subtle overload crimson edge tension — ZERO weird split lines!
+      // SIREN-STYLE FULL-SCREEN SIGHTJACK ("존재의 시야 — 단안 투시 동조")
+      // - Normal (uSyncFocus == 0): Clean unobstructed view (+ natural subtle right-edge blind margin if eye stolen).
+      // - Holding Q (uSyncFocus > 0.22): INSTANT, unmistakable predator perspective!
+      //   Cold silver-cyan nocturnal vision where YOUR crimson heartbeat silhouette pops cleanly even through walls,
+      //   framed by a subtle organic monocular eyelid aperture & fine analog interference!
       // =========================================================================
-      if (uEyeLost > 0.01 && uHasEntityView > 0.5 && uSyncFocus > 0.5) {
+      if (uEyeLost > 0.01 && uHasEntityView > 0.5 && uSyncFocus > 0.22) {
         // Full-screen crisp 1:1 Sightjack perspective from inside the Entity's head!
-        float jitter = (hash(vec2(floor(vUv.y * 180.0), floor(uTime * 24.0))) - 0.5) * 0.0025 * (0.4 + uSyncOverload * 1.4);
+        float jitter = (hash(vec2(floor(vUv.y * 160.0), floor(uTime * 22.0))) - 0.5) * 0.0022 * (0.45 + uSyncOverload * 1.6);
         vec2 eUv = clamp(vUv + vec2(jitter, 0.0), 0.002, 0.998);
         vec3 eCol;
-        float eCa = 0.0025 + uSyncOverload * 0.007;
+        float eCa = 0.0032 + uSyncOverload * 0.008;
         eCol.r = texture2D(tEntityView, clamp(eUv + vec2(eCa, 0.0), 0.002, 0.998)).r;
         eCol.g = texture2D(tEntityView, eUv).g;
         eCol.b = texture2D(tEntityView, clamp(eUv - vec2(eCa, 0.0), 0.002, 0.998)).b;
         eCol = clamp(eCol, 0.0, 1.0);
 
-        // Haunting cold nocturnal silver-blue grade, preserving crimson heartbeat glows!
+        // Unmistakable high-contrast silver-cyan nocturnal vision + vivid crimson heartbeat/blood isolation!
         float eLum = dot(eCol, vec3(0.299, 0.587, 0.114));
-        float redPop = max(0.0, eCol.r - max(eCol.g, eCol.b));
-        vec3 nocturnal = vec3(eLum) * vec3(0.84, 0.93, 1.04) + vec3(redPop * 1.65, 0.0, 0.0);
-        nocturnal = mix(nocturnal, eCol, 0.32);
-        // Lift dark corridor detail cleanly so Sightjack is immediately legible & atmospheric
-        nocturnal = pow(clamp(nocturnal, 0.0, 1.0), vec3(0.76)) * 1.15;
+        float redPop = max(0.0, eCol.r - max(eCol.g, eCol.b) * 0.92);
+        vec3 nocturnal = vec3(pow(clamp(eLum, 0.0, 1.0), 0.72)) * vec3(0.76, 0.92, 1.02) * 1.18;
+        nocturnal = mix(nocturnal, eCol * 1.1, 0.18);
+        // Make YOUR pulsing crimson silhouette & heartbeat glow unmistakably bright!
+        nocturnal += vec3(redPop * 2.25, redPop * 0.12, redPop * 0.16);
 
-        // Subtle horizontal analog film scan texture & tightening crimson overload border
-        float scan = 0.96 + 0.04 * sin(vUv.y * 540.0 + uTime * 8.0);
+        // Fine analog CRT/memory scanlines
+        float scan = 0.94 + 0.06 * sin(vUv.y * 460.0 + uTime * 9.0);
         nocturnal *= scan;
-        float overloadRim = smoothstep(0.26, 0.78, dist) * uSyncOverload;
-        nocturnal = mix(nocturnal, vec3(0.65, 0.06, 0.06), overloadRim * 0.55);
+
+        // Distinct organic monocular eye-socket aperture (immediately tells you "this is NOT your own eyes!")
+        vec2 eyeCoord = (vUv - vec2(0.515, 0.5)) * vec2(1.0, 1.32);
+        float eyeDist = length(eyeCoord);
+        float socketMask = 1.0 - smoothstep(0.42, 0.72, eyeDist);
+        nocturnal *= 0.28 + 0.72 * socketMask;
+
+        // Tightening crimson reverse-detection overload rim as you hold Q too long
+        float overloadRim = smoothstep(0.24, 0.72, dist) * uSyncOverload;
+        nocturnal = mix(nocturnal, vec3(0.72, 0.05, 0.06), overloadRim * 0.62);
 
         col = clamp(nocturnal, 0.0, 1.0);
       } else {

@@ -274,7 +274,7 @@ export class HorrorUI {
     this.setSyncActive(syncActive);
   }
 
-  public setSyncOverload(level: number, stunned: boolean): void {
+  public setSyncOverload(level: number, stunned: boolean, liveLabel?: string): void {
     const bar = document.getElementById('sync-overload-bar');
     if (bar) {
       bar.style.width = `${Math.round(Math.max(0, Math.min(1, level)) * 100)}%`;
@@ -282,8 +282,10 @@ export class HorrorUI {
     if (stunned) {
       this.syncFocusLabel.textContent = '시선이 맞닿았다 — 연결이 끊어졌다';
       this.syncFocusLabel.classList.add('active');
-    } else if (level > 0.6 && this.syncFocusLabel.classList.contains('active')) {
+    } else if (level > 0.62 && this.syncFocusLabel.classList.contains('active')) {
       this.syncFocusLabel.textContent = '⚠ 저쪽이 내 시선을 느끼고 있다…';
+    } else if (liveLabel && this.syncFocusLabel.classList.contains('active')) {
+      this.syncFocusLabel.textContent = liveLabel;
     }
   }
 
