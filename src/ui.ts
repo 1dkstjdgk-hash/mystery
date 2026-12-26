@@ -84,7 +84,6 @@ export class HorrorUI {
   private noteScreen!: HTMLElement;
   private keypadScreen!: HTMLElement;
   private notebookScreen!: HTMLElement;
-  private choiceScreen!: HTMLElement;
   private endingScreen!: HTMLElement;
   private mobileNoticeScreen!: HTMLElement;
 
@@ -151,7 +150,6 @@ export class HorrorUI {
       <div id="note-screen" class="overlay-screen hidden"></div>
       <div id="keypad-screen" class="overlay-screen hidden"></div>
       <div id="notebook-screen" class="overlay-screen hidden"></div>
-      <div id="choice-screen" class="overlay-screen hidden"></div>
       <div id="ending-screen" class="overlay-screen hidden"></div>
       <div id="mobile-notice-screen" class="overlay-screen hidden"></div>
     `;
@@ -186,7 +184,6 @@ export class HorrorUI {
     this.noteScreen = document.getElementById('note-screen')!;
     this.keypadScreen = document.getElementById('keypad-screen')!;
     this.notebookScreen = document.getElementById('notebook-screen')!;
-    this.choiceScreen = document.getElementById('choice-screen')!;
     this.endingScreen = document.getElementById('ending-screen')!;
     this.mobileNoticeScreen = document.getElementById('mobile-notice-screen')!;
 
@@ -446,12 +443,11 @@ export class HorrorUI {
     this.noteScreen.classList.add('hidden');
     this.keypadScreen.classList.add('hidden');
     this.notebookScreen.classList.add('hidden');
-    this.choiceScreen.classList.add('hidden');
     this.endingScreen.classList.add('hidden');
     this.setModalState(false);
   }
 
-  public showTitle(hasSave: boolean): void {
+  public showTitle(hasSave: boolean, saveUnreadable = false): void {
     this.hideAllModals();
     this.setHudVisible(false);
     this.setClickCaptureHint(false);
@@ -468,6 +464,11 @@ export class HorrorUI {
           꿈에서 당한 죽음은 현실에 덧씌워지고,<br/>
           빼앗긴 나의 감각은 어둠 속 존재의 것이 된다.
         </p>
+        ${
+          saveUnreadable
+            ? '<p class="title-sub">저장 기록을 읽을 수 없어 따로 보관했습니다. 처음부터 시작할 수 있습니다.</p>'
+            : ''
+        }
         <div class="menu-buttons">
           ${hasSave ? `<button class="horror-btn" id="btn-continue">이어하기 · ${savedLoc}</button>` : ''}
           <button class="horror-btn" id="btn-new">${hasSave ? '처음부터 다시 시작' : '눈을 뜬다'}</button>
@@ -730,48 +731,6 @@ export class HorrorUI {
     this.notebookScreen.querySelector('#nb-close')!.addEventListener('click', () => {
       this.toggleNotebook(true);
       this.handlers.onResume();
-    });
-  }
-
-  public showClimaxChoice(hasTruth: boolean): Promise<'truth' | 'cut'> {
-    this.hideAllModals();
-    this.choiceScreen.classList.remove('hidden');
-    this.setModalState(true);
-
-    this.choiceScreen.innerHTML = `
-      <div class="choice-card">
-        <h2>어젯밤의 다리 위 — 누가 진짜 나인가</h2>
-        <p>
-          안개 너머, 내 손전등과 내 걸음걸이를 가진 ‘그것’이 다리 한가운데 차분히 서 있다.<br/>
-          내 손에는 차가운 칼이 들려 있고, 팽팽한 다리 밧줄이 바로 눈앞에 있다.<br/>
-          ${
-            hasTruth
-              ? '거울 속 비어가던 내 얼굴, 혼수 병상 기록, 내 필체의 유서… 이제 모든 진실을 안다. 저쪽이 깨어나려는 진짜 나고, 나는 어젯밤 다리에 남은 껍질이다.'
-              : '이상할 정도로 익숙한 눈빛이다. 저 사람을 떨어뜨려야 내가 살 수 있는 걸까, 아니면 내가 놓아줘야 끝나는 걸까.'
-          }
-        </p>
-        <div class="choice-actions">
-          <button class="choice-btn truth" id="ch-truth">
-            칼을 내려놓고 ‘진짜 나’에게 돌아간다 ${hasTruth ? '(진 엔딩 · 하나의 새벽)' : '(수용의 선택)'}
-          </button>
-          <button class="choice-btn" id="ch-cut">
-            껍질을 지키기 위해 다리 밧줄을 자른다
-          </button>
-        </div>
-      </div>
-    `;
-
-    return new Promise<'truth' | 'cut'>((resolve) => {
-      this.choiceScreen.querySelector('#ch-truth')!.addEventListener('click', () => {
-        this.choiceScreen.classList.add('hidden');
-        this.setModalState(false);
-        resolve('truth');
-      });
-      this.choiceScreen.querySelector('#ch-cut')!.addEventListener('click', () => {
-        this.choiceScreen.classList.add('hidden');
-        this.setModalState(false);
-        resolve('cut');
-      });
     });
   }
 

@@ -957,56 +957,6 @@ canvas {
 }
 
 /* Climax Choice Modal (Chapter 5) */
-.choice-card {
-  width: min(640px, 92vw);
-  padding: 38px 40px;
-  background: linear-gradient(180deg, rgba(12, 8, 10, 0.95), rgba(6, 6, 9, 0.97));
-  border: 1px solid rgba(195, 50, 50, 0.45);
-  text-align: center;
-}
-
-.choice-card h2 {
-  font-family: 'Noto Serif KR', serif;
-  font-size: 28px;
-  color: #f0e8da;
-  margin-bottom: 14px;
-}
-
-.choice-card p {
-  font-family: 'Noto Serif KR', serif;
-  font-size: 16px;
-  color: #bdb4a4;
-  line-height: 1.8;
-  margin-bottom: 26px;
-}
-
-.choice-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.choice-btn {
-  padding: 15px 20px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(220, 210, 190, 0.24);
-  color: #efe9dc;
-  font-family: 'Noto Serif KR', serif;
-  font-size: 17px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.choice-btn:hover {
-  background: rgba(150, 24, 24, 0.35);
-  border-color: #e04242;
-}
-
-.choice-btn.truth:hover {
-  background: rgba(65, 110, 95, 0.35);
-  border-color: #8ad6b8;
-}
-
 /* Ending Screen */
 .ending-card {
   width: min(700px, 92vw);
@@ -1306,9 +1256,6 @@ canvas {
 
   .note-card,
   .ending-card,
-  .choice-card {
-    padding: 22px 20px;
-  }
 
   .note-title,
   .ending-title {

@@ -75,6 +75,8 @@ export interface Interactable {
   /** Duration in seconds to hold if player lost Arm (0 = instant, scaled when arm stolen) */
   heavy?: boolean;
   loud?: boolean;
+  /** Always needs a held press, for choices that cannot be undone */
+  hold?: boolean;
   act: () => void | Promise<void>;
 }
 
