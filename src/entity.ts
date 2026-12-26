@@ -3,6 +3,7 @@ import { AssetLibrary } from './assets';
 import { GameStateManager } from './state';
 import { PlayerController } from './player';
 import { HorrorAudio } from './audio';
+import { LockerSpot } from './types';
 import {
   buildFacelessShadowEntity,
   buildSmoothPlayerShell,
@@ -10,11 +11,36 @@ import {
 } from './entityMesh';
 
 export type EntityMode = 'stand' | 'chase' | 'stalk' | 'patrol' | 'investigate';
+export type LockerCheckKind = 'rattle' | 'open';
 
 export interface GridNav {
   cellSize: number;
   findPath(from: THREE.Vector3, to: THREE.Vector3): THREE.Vector3[];
   isLineOfSightClear(from: THREE.Vector3, to: THREE.Vector3): boolean;
+  isWalkLineClear?(from: THREE.Vector3, to: THREE.Vector3): boolean;
+}
+
+const VISION_COS_HALF_ANGLE = Math.cos(Math.PI / 3); // ±60° forward cone
+const PROXIMITY_DETECT_STAND = 2.4;
+const PROXIMITY_DETECT_CROUCH = 1.5;
+const SEARCH_DURATION = 3.0;
+const LOCKER_WITNESS_RANGE = 14.0;
+const LOCKER_HABIT_RANGE = 14.0;
+const LOCKER_INSPECT_DELAY = 1.0;
+const LOCKER_FRONT_ARRIVAL = 0.85;
+const TARGET_ARRIVAL_DIST = 1.2;
+
+interface LockerMemoryEntry {
+  locker: LockerSpot;
+  count: number;
+}
+
+interface ActiveLockerCheck {
+  locker: LockerSpot;
+  kind: LockerCheckKind;
+  witnessed: boolean;
+  phase: 'approach' | 'inspect';
+  timer: number;
 }
 
 export class UnknownEntity {
@@ -47,14 +73,26 @@ export class UnknownEntity {
   private breathTimer = 0;
   private freezeStareTimer = 0; // Uncanny silent pause & head-tilt when spotting you (no jumpscare!)
   private waypointIdx = 0;
-  private alertTimer = 0;
   private pathTimer = 0;
   private cachedPath: THREE.Vector3[] = [];
+  private cachedPathGoal: THREE.Vector3 | null = null;
+
+  // Perception, search & locker memory state
+  private lastSeenPos: THREE.Vector3 | null = null;
+  private searching = false;
+  private searchTimer = 0;
+  private searchLookBaseYaw = 0;
+  private lockerMemory = new Map<string, LockerMemoryEntry>();
+  private checkedLockerIds = new Set<string>();
+  private lockerCheck: ActiveLockerCheck | null = null;
+  private trackedInvestigateTarget: THREE.Vector3 | null = null;
+  private trackedMode: EntityMode = 'stand';
 
   private state: GameStateManager;
   private audio: HorrorAudio;
   private onCatchCb: (() => void) | null = null;
   private onAlertCb: ((reason: 'sound' | 'sight') => void) | null = null;
+  private onLockerCheckCb: ((kind: LockerCheckKind, locker: LockerSpot) => void) | null = null;
 
   constructor(
     scene: THREE.Scene,
@@ -66,13 +104,13 @@ export class UnknownEntity {
     this.audio = audio;
     this.group.visible = false;
 
+    const aspect =
+      typeof window !== 'undefined'
+        ? window.innerWidth / Math.max(1, window.innerHeight)
+        : 16 / 9;
+
     // Real-time 3D camera mounted at Entity's looming 2.02m height, angled slightly downward over corridors!
-    this.entityCamera = new THREE.PerspectiveCamera(
-      76,
-      window.innerWidth / Math.max(1, window.innerHeight),
-      0.08,
-      95
-    );
+    this.entityCamera = new THREE.PerspectiveCamera(76, aspect, 0.08, 95);
     this.entityCamera.position.set(0, 2.02, 0.30);
     this.entityCamera.rotation.order = 'YXZ';
     this.entityCamera.rotation.set(-0.09, Math.PI, 0);
@@ -141,6 +179,57 @@ export class UnknownEntity {
 
   public onAlert(cb: (reason: 'sound' | 'sight') => void): void {
     this.onAlertCb = cb;
+  }
+
+  public onLockerCheck(cb: (kind: LockerCheckKind, locker: LockerSpot) => void): void {
+    this.onLockerCheckCb = cb;
+  }
+
+  public resetMemory(): void {
+    this.lockerMemory.clear();
+    this.checkedLockerIds.clear();
+    this.lockerCheck = null;
+  }
+
+  public noteLockerEntered(
+    locker: LockerSpot,
+    _player: PlayerController,
+    nav: GridNav
+  ): void {
+    const prev = this.lockerMemory.get(locker.id);
+    const count = (prev?.count ?? 0) + 1;
+    this.lockerMemory.set(locker.id, { locker, count });
+
+    if (!this.group.visible || this.mode !== 'chase') return;
+
+    const dx = locker.exitPos.x - this.group.position.x;
+    const dz = locker.exitPos.z - this.group.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > LOCKER_WITNESS_RANGE) return;
+
+    if (dist > PROXIMITY_DETECT_STAND && dist > 0.001) {
+      const yaw = this.group.rotation.y;
+      const dot = (Math.sin(yaw) * dx + Math.cos(yaw) * dz) / dist;
+      if (dot < VISION_COS_HALF_ANGLE) return;
+    }
+
+    const eyeFrom = new THREE.Vector3(this.group.position.x, 1.7, this.group.position.z);
+    const lockerView = new THREE.Vector3(locker.exitPos.x, 1.5, locker.exitPos.z);
+    if (!nav.isLineOfSightClear(eyeFrom, lockerView)) return;
+
+    this.lockerCheck = {
+      locker,
+      kind: 'open',
+      witnessed: true,
+      phase: 'approach',
+      timer: 0,
+    };
+    this.searching = false;
+    this.searchTimer = 0;
+    this.freezeStareTimer = 0;
+    this.lastSeenPos = locker.exitPos.clone();
+    this.cachedPath = [];
+    this.cachedPathGoal = null;
   }
 
   public async setup(_forceKind?: 'ghost' | 'man'): Promise<void> {
@@ -216,9 +305,17 @@ export class UnknownEntity {
     this.mode = mode;
     this.group.visible = true;
     this.active = true;
-    this.alertTimer = 0;
+    this.waypointIdx = 0;
     this.investigateTarget = null;
+    this.trackedInvestigateTarget = null;
+    this.trackedMode = mode;
+    this.lastSeenPos = mode === 'chase' && lookAt ? lookAt.clone() : null;
+    this.searching = false;
+    this.searchTimer = mode === 'chase' || mode === 'investigate' ? SEARCH_DURATION : 0;
+    this.lockerCheck = null;
+    this.checkedLockerIds.clear();
     this.cachedPath = [];
+    this.cachedPathGoal = null;
     this.velX = 0;
     this.velZ = 0;
     this.currentSpeed = 0;
@@ -232,6 +329,15 @@ export class UnknownEntity {
     this.active = false;
     this.mode = 'stand';
     this.investigateTarget = null;
+    this.trackedInvestigateTarget = null;
+    this.trackedMode = 'stand';
+    this.lastSeenPos = null;
+    this.searching = false;
+    this.searchTimer = 0;
+    this.lockerCheck = null;
+    this.checkedLockerIds.clear();
+    this.cachedPath = [];
+    this.cachedPathGoal = null;
   }
 
   public face(target: THREE.Vector3): void {
@@ -264,6 +370,134 @@ export class UnknownEntity {
     return nav.isLineOfSightClear(eyePos, myChest);
   }
 
+  private canSeePlayer(
+    player: PlayerController,
+    nav: GridNav,
+    requireCone: boolean
+  ): boolean {
+    if (player.hiddenLocker) return false;
+    const hasEye = this.state.hasLost('eye');
+    const flashFactor = player.flashOn ? 1.4 : 0.45;
+    const crouchFactor = player.crouching ? 0.68 : 1.0;
+    const sightRange = (hasEye ? 15.5 : 9.0) * flashFactor * crouchFactor;
+    const proximityRange = player.crouching ? PROXIMITY_DETECT_CROUCH : PROXIMITY_DETECT_STAND;
+
+    const dx = player.pos.x - this.group.position.x;
+    const dz = player.pos.z - this.group.position.z;
+    const dist = Math.hypot(dx, dz);
+
+    const withinProximity = dist <= proximityRange;
+    if (!withinProximity) {
+      if (dist >= sightRange) return false;
+      if (requireCone && dist > 0.001) {
+        const yaw = this.group.rotation.y;
+        const dot = (Math.sin(yaw) * dx + Math.cos(yaw) * dz) / dist;
+        if (dot < VISION_COS_HALF_ANGLE) return false;
+      }
+    }
+
+    return nav.isLineOfSightClear(
+      new THREE.Vector3(this.group.position.x, 1.7, this.group.position.z),
+      new THREE.Vector3(player.pos.x, player.eyeHeight, player.pos.z)
+    );
+  }
+
+  private canHearPlayer(player: PlayerController, hasEar: boolean): boolean {
+    const hearRange = hasEar ? 28.0 : 12.5;
+    const noiseDist = Math.hypot(
+      this.group.position.x - player.lastNoisePos.x,
+      this.group.position.z - player.lastNoisePos.z
+    );
+    const threshold = hasEar ? 0.2 : 0.52;
+    return player.noiseLevel > threshold && noiseDist < hearRange * player.noiseLevel;
+  }
+
+  private pickNextHabitLocker(origin: THREE.Vector3): { locker: LockerSpot; kind: LockerCheckKind } | null {
+    let best: LockerMemoryEntry | null = null;
+    let bestDist = Infinity;
+
+    for (const entry of this.lockerMemory.values()) {
+      if (entry.count < 2) continue;
+      if (this.checkedLockerIds.has(entry.locker.id)) continue;
+      const d = Math.hypot(
+        entry.locker.exitPos.x - origin.x,
+        entry.locker.exitPos.z - origin.z
+      );
+      if (d > LOCKER_HABIT_RANGE) continue;
+      if (!best || entry.count > best.count || (entry.count === best.count && d < bestDist)) {
+        best = entry;
+        bestDist = d;
+      }
+    }
+
+    if (!best) return null;
+    return {
+      locker: best.locker,
+      kind: best.count === 2 ? 'rattle' : 'open',
+    };
+  }
+
+  private beginHabitLockerCheck(locker: LockerSpot, kind: LockerCheckKind): void {
+    this.mode = 'investigate';
+    this.searching = false;
+    this.searchTimer = 0;
+    this.checkedLockerIds.add(locker.id);
+    this.lockerCheck = {
+      locker,
+      kind,
+      witnessed: false,
+      phase: 'approach',
+      timer: 0,
+    };
+    this.investigateTarget = locker.exitPos.clone();
+    this.cachedPath = [];
+    this.cachedPathGoal = null;
+  }
+
+  private returnToPatrol(): void {
+    this.mode = this.waypoints.length > 0 ? 'patrol' : 'stand';
+    this.investigateTarget = null;
+    this.lastSeenPos = null;
+    this.searching = false;
+    this.searchTimer = 0;
+    this.lockerCheck = null;
+    this.checkedLockerIds.clear();
+    this.cachedPath = [];
+    this.cachedPathGoal = null;
+  }
+
+  private startChaseOnSight(player: PlayerController, dist: number, triggerAlert: boolean): void {
+    this.mode = 'chase';
+    this.lastSeenPos = player.pos.clone();
+    this.searching = false;
+    this.searchTimer = SEARCH_DURATION;
+    this.lockerCheck = null;
+    this.checkedLockerIds.clear();
+    if (triggerAlert) {
+      // ZERO jumpscare sting! Instead: a quiet, chilling low hum & silent uncanny pause as it locks onto you!
+      this.audio.play('riser', 0.32, 0.74, true);
+      this.audio.play3D('ghost_breath', this.group.position, player.pos, 18, 0.42);
+      if (dist > 5.2) {
+        this.freezeStareTimer = 0.72;
+      }
+      this.onAlertCb?.('sight');
+    }
+  }
+
+  private triggerCatchNow(): void {
+    this.mode = 'stand';
+    this.velX = 0;
+    this.velZ = 0;
+    this.currentSpeed = 0;
+    this.searching = false;
+    this.searchTimer = 0;
+    this.lockerCheck = null;
+    this.checkedLockerIds.clear();
+    this.trackedMode = 'stand';
+    this.trackedInvestigateTarget = this.investigateTarget;
+    this.onCatchCb?.();
+  }
+
   public update(
     dt: number,
     player: PlayerController,
@@ -273,7 +507,6 @@ export class UnknownEntity {
     if (!this.group.visible || !this.rig) return;
 
     const hasEar = this.state.hasLost('ear');
-    const hasEye = this.state.hasLost('eye');
     const hasLeg = this.state.hasLost('leg');
     const hasArm = this.state.hasLost('arm');
     const humanized = this.state.erosionStage() >= 3;
@@ -300,95 +533,249 @@ export class UnknownEntity {
     const dist = this.distTo(player.pos);
 
     if (this.mode !== 'stand' && player.control) {
-      if (this.mode === 'patrol' || this.mode === 'investigate') {
-        const flashFactor = player.flashOn ? 1.4 : 0.45;
-        const crouchFactor = player.crouching ? 0.68 : 1.0;
-        const sightRange = (hasEye ? 15.5 : 9.0) * flashFactor * crouchFactor;
-        const canSeePlayer =
-          !player.hiddenLocker &&
-          dist < sightRange &&
-          nav.isLineOfSightClear(
-            new THREE.Vector3(this.group.position.x, 1.7, this.group.position.z),
-            new THREE.Vector3(player.pos.x, player.eyeHeight, player.pos.z)
-          );
-
-        if (canSeePlayer) {
-          this.mode = 'chase';
-          this.alertTimer = 8.5;
-          // ZERO jumpscare sting! Instead: a quiet, chilling low hum & silent uncanny pause as it locks onto you!
-          this.audio.play('riser', 0.32, 0.74, true);
-          this.audio.play3D('ghost_breath', this.group.position, player.pos, 18, 0.42);
-          if (dist > 5.2) {
-            this.freezeStareTimer = 0.72;
+      // Detect external overrides from game.ts (e.g., Q-sync overload or loud breaker/drawer events)
+      const externalTargetChanged = this.investigateTarget !== this.trackedInvestigateTarget;
+      const externalModeChanged = this.mode !== this.trackedMode;
+      if (externalTargetChanged || externalModeChanged) {
+        if (this.mode === 'chase') {
+          if (externalTargetChanged && this.investigateTarget) {
+            this.lastSeenPos = this.investigateTarget.clone();
+            this.searching = false;
+            this.searchTimer = SEARCH_DURATION;
+            this.lockerCheck = null;
+            this.checkedLockerIds.clear();
+            this.cachedPath = [];
+            this.cachedPathGoal = null;
+          } else if (!this.lastSeenPos) {
+            this.lastSeenPos = (this.investigateTarget ?? player.pos).clone();
+            this.searching = false;
+            this.searchTimer = SEARCH_DURATION;
           }
-          this.onAlertCb?.('sight');
-        } else {
-          const hearRange = hasEar ? 28.0 : 12.5;
-          const noiseDist = Math.hypot(
-            this.group.position.x - player.lastNoisePos.x,
-            this.group.position.z - player.lastNoisePos.z
-          );
-          const threshold = hasEar ? 0.2 : 0.52;
-          if (player.noiseLevel > threshold && noiseDist < hearRange * player.noiseLevel) {
-            this.investigateTarget = player.lastNoisePos.clone();
-            if (this.mode !== 'investigate') {
-              this.onAlertCb?.('sound');
-              this.audio.play3D('whisper', this.group.position, player.pos, 26, 0.78);
-            }
-            this.mode = 'investigate';
-            this.alertTimer = 6.5;
-          }
-        }
-      }
-
-      if (this.mode === 'chase') {
-        const lostSight =
-          player.hiddenLocker ||
-          dist > 18 ||
-          !nav.isLineOfSightClear(
-            new THREE.Vector3(this.group.position.x, 1.7, this.group.position.z),
-            new THREE.Vector3(player.pos.x, player.eyeHeight, player.pos.z)
-          );
-        if (lostSight) {
-          this.alertTimer -= dt;
-          if (this.alertTimer <= 0 && this.waypoints.length > 0) {
-            this.mode = 'patrol';
+        } else if (this.mode === 'investigate') {
+          if (externalTargetChanged && this.investigateTarget) {
+            this.searching = false;
+            this.searchTimer = SEARCH_DURATION;
+            this.lockerCheck = null;
+            this.checkedLockerIds.clear();
+            this.cachedPath = [];
+            this.cachedPathGoal = null;
           }
         } else {
-          this.alertTimer = 6.0;
+          this.searching = false;
+          this.searchTimer = 0;
+          this.lastSeenPos = null;
+          this.lockerCheck = null;
+          this.checkedLockerIds.clear();
         }
       }
 
       let target: THREE.Vector3 | null = null;
       const legBonus = hasLeg ? 1.13 : 1.0;
       let moveSpeed = this.baseSpeed * legBonus;
+      let facingLookPoint: THREE.Vector3 | null = null;
 
-      if (this.mode === 'chase') {
-        target = player.hiddenLocker ? player.lastNoisePos : player.pos;
-        moveSpeed = this.baseSpeed * legBonus;
+      if (this.lockerCheck) {
+        const lc = this.lockerCheck;
+        if (lc.witnessed) {
+          // Player escaped the witnessed locker before it was opened -> resume normal chase
+          if (player.hiddenLocker?.id !== lc.locker.id) {
+            this.lockerCheck = null;
+            this.mode = 'chase';
+            this.lastSeenPos = this.canSeePlayer(player, nav, false)
+              ? player.pos.clone()
+              : lc.locker.exitPos.clone();
+            this.searching = false;
+            this.searchTimer = SEARCH_DURATION;
+            target = this.lastSeenPos;
+            moveSpeed = this.baseSpeed * legBonus;
+          } else if (lc.phase === 'approach') {
+            target = lc.locker.exitPos;
+            moveSpeed = this.baseSpeed * legBonus;
+            if (this.distTo(lc.locker.exitPos) <= LOCKER_FRONT_ARRIVAL) {
+              lc.phase = 'inspect';
+              lc.timer = LOCKER_INSPECT_DELAY;
+              target = null;
+              facingLookPoint = lc.locker.pos;
+            }
+          } else {
+            target = null;
+            facingLookPoint = lc.locker.pos;
+            lc.timer -= dt;
+            if (lc.timer <= 0) {
+              const checkedLocker = lc.locker;
+              this.lockerCheck = null;
+              this.audio.play3D('locker', checkedLocker.pos, player.pos, 20, 0.9);
+              this.onLockerCheckCb?.('open', checkedLocker);
+              if (player.hiddenLocker?.id === checkedLocker.id) {
+                this.triggerCatchNow();
+                return;
+              }
+              this.returnToPatrol();
+            }
+          }
+        } else {
+          // Habit-driven locker check (unwitnessed 2nd warning or 3rd+ open)
+          if (this.canSeePlayer(player, nav, true)) {
+            this.startChaseOnSight(player, dist, true);
+            target = this.lastSeenPos;
+            moveSpeed = this.baseSpeed * legBonus;
+          } else if (lc.phase === 'approach') {
+            if (this.canHearPlayer(player, hasEar)) {
+              this.lockerCheck = null;
+              this.investigateTarget = player.lastNoisePos.clone();
+              this.searching = false;
+              this.searchTimer = SEARCH_DURATION;
+              this.checkedLockerIds.clear();
+              this.audio.play3D('whisper', this.group.position, player.pos, 26, 0.78);
+              this.onAlertCb?.('sound');
+              target = this.investigateTarget;
+              moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
+            } else {
+              target = lc.locker.exitPos;
+              moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
+              if (this.distTo(lc.locker.exitPos) <= LOCKER_FRONT_ARRIVAL) {
+                lc.phase = 'inspect';
+                lc.timer = LOCKER_INSPECT_DELAY;
+                target = null;
+                facingLookPoint = lc.locker.pos;
+              }
+            }
+          } else {
+            target = null;
+            facingLookPoint = lc.locker.pos;
+            lc.timer -= dt;
+            if (lc.timer <= 0) {
+              const checkedLocker = lc.locker;
+              const liveCount = this.lockerMemory.get(checkedLocker.id)?.count ?? (lc.kind === 'open' ? 3 : 2);
+              const kind: LockerCheckKind = liveCount >= 3 ? 'open' : 'rattle';
+              this.lockerCheck = null;
+              this.audio.play3D('locker', checkedLocker.pos, player.pos, 18, kind === 'open' ? 0.9 : 0.7);
+              this.onLockerCheckCb?.(kind, checkedLocker);
+              if (kind === 'open' && player.hiddenLocker?.id === checkedLocker.id) {
+                this.triggerCatchNow();
+                return;
+              }
+              if (kind === 'rattle') {
+                this.returnToPatrol();
+              } else {
+                const nextHabit = this.pickNextHabitLocker(this.group.position);
+                if (nextHabit) {
+                  this.beginHabitLockerCheck(nextHabit.locker, nextHabit.kind);
+                  target = nextHabit.locker.exitPos;
+                  moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
+                } else {
+                  this.returnToPatrol();
+                }
+              }
+            }
+          }
+        }
+      } else if (this.mode === 'patrol' || this.mode === 'investigate') {
+        if (this.canSeePlayer(player, nav, true)) {
+          this.startChaseOnSight(player, dist, true);
+          target = this.lastSeenPos;
+          moveSpeed = this.baseSpeed * legBonus;
+        } else if (this.canHearPlayer(player, hasEar)) {
+          const wasInvestigating = this.mode === 'investigate' && !this.searching;
+          this.investigateTarget = player.lastNoisePos.clone();
+          this.mode = 'investigate';
+          this.searching = false;
+          this.searchTimer = SEARCH_DURATION;
+          this.checkedLockerIds.clear();
+          if (!wasInvestigating) {
+            this.onAlertCb?.('sound');
+            this.audio.play3D('whisper', this.group.position, player.pos, 26, 0.78);
+          }
+          target = this.investigateTarget;
+          moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
+        } else if (this.mode === 'investigate') {
+          moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
+          if (!this.searching) {
+            target = this.investigateTarget;
+            if (!target || this.distTo(target) < TARGET_ARRIVAL_DIST) {
+              this.searching = true;
+              this.searchTimer = SEARCH_DURATION;
+              this.searchLookBaseYaw = this.group.rotation.y;
+              target = null;
+            }
+          } else {
+            target = null;
+            this.searchTimer -= dt;
+            if (this.searchTimer <= 0) {
+              const habit = this.pickNextHabitLocker(this.group.position);
+              if (habit) {
+                this.beginHabitLockerCheck(habit.locker, habit.kind);
+                target = habit.locker.exitPos;
+              } else {
+                this.returnToPatrol();
+              }
+            }
+          }
+        } else if (this.mode === 'patrol' && this.waypoints.length > 0) {
+          const wp = this.waypoints[this.waypointIdx % this.waypoints.length];
+          if (this.distTo(wp) < 1.1) {
+            this.waypointIdx = (this.waypointIdx + 1) % this.waypoints.length;
+          }
+          target = this.waypoints[this.waypointIdx % this.waypoints.length];
+          moveSpeed = 2.35 * legBonus;
+        }
+      } else if (this.mode === 'chase') {
+        const seesNow = this.canSeePlayer(player, nav, this.searching);
+        if (seesNow) {
+          this.lastSeenPos = player.pos.clone();
+          this.searching = false;
+          this.searchTimer = SEARCH_DURATION;
+          target = this.lastSeenPos;
+          moveSpeed = this.baseSpeed * legBonus;
+        } else if (this.searching) {
+          // Searching at lastSeenPos for ~3s: sound can still redirect us
+          if (this.canHearPlayer(player, hasEar)) {
+            this.investigateTarget = player.lastNoisePos.clone();
+            this.mode = 'investigate';
+            this.searching = false;
+            this.searchTimer = SEARCH_DURATION;
+            this.checkedLockerIds.clear();
+            this.onAlertCb?.('sound');
+            this.audio.play3D('whisper', this.group.position, player.pos, 26, 0.78);
+            target = this.investigateTarget;
+            moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
+          } else {
+            target = null;
+            this.searchTimer -= dt;
+            if (this.searchTimer <= 0) {
+              const habit = this.pickNextHabitLocker(this.group.position);
+              if (habit) {
+                this.beginHabitLockerCheck(habit.locker, habit.kind);
+                target = habit.locker.exitPos;
+                moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
+              } else {
+                this.returnToPatrol();
+              }
+            }
+          }
+        } else {
+          // Lost sight during chase: go only to lastSeenPos, never cheat to live player.pos
+          if (this.canHearPlayer(player, hasEar) && !player.hiddenLocker) {
+            this.lastSeenPos = player.lastNoisePos.clone();
+          }
+          target = this.lastSeenPos;
+          moveSpeed = this.baseSpeed * legBonus;
+          if (
+            this.freezeStareTimer <= 0 &&
+            (!target || this.distTo(target) < TARGET_ARRIVAL_DIST)
+          ) {
+            this.searching = true;
+            this.searchTimer = SEARCH_DURATION;
+            this.searchLookBaseYaw = this.group.rotation.y;
+            target = null;
+          }
+        }
       } else if (this.mode === 'stalk') {
         const seen = this.isSeenByPlayer(player, nav);
         if (!seen) {
           target = player.pos;
           moveSpeed = this.baseSpeed * legBonus;
         }
-      } else if (this.mode === 'investigate') {
-        target = this.investigateTarget;
-        moveSpeed = (hasEar ? 3.55 : 2.95) * legBonus;
-        if (target && this.distTo(target) < 1.2) {
-          this.alertTimer -= dt;
-          if (this.alertTimer <= 0) {
-            this.mode = this.waypoints.length > 0 ? 'patrol' : 'stand';
-            this.investigateTarget = null;
-          }
-        }
-      } else if (this.mode === 'patrol' && this.waypoints.length > 0) {
-        const wp = this.waypoints[this.waypointIdx % this.waypoints.length];
-        if (this.distTo(wp) < 1.1) {
-          this.waypointIdx = (this.waypointIdx + 1) % this.waypoints.length;
-        }
-        target = this.waypoints[this.waypointIdx % this.waypoints.length];
-        moveSpeed = 2.35 * legBonus;
       }
 
       let desiredVx = 0;
@@ -397,45 +784,67 @@ export class UnknownEntity {
       // Uncanny silent stare: pauses motionless for ~0.7s while smoothly turning & tilting its pale blank head at you!
       if (this.freezeStareTimer > 0) {
         this.freezeStareTimer -= dt;
+        const lookAt = this.lastSeenPos ?? player.pos;
         const desiredYaw = Math.atan2(
-          player.pos.x - this.group.position.x,
-          player.pos.z - this.group.position.z
+          lookAt.x - this.group.position.x,
+          lookAt.z - this.group.position.z
         );
         let diff = desiredYaw - this.group.rotation.y;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         this.group.rotation.y += diff * Math.min(1, dt * 6.5);
         target = null;
+      } else if (facingLookPoint) {
+        const desiredYaw = Math.atan2(
+          facingLookPoint.x - this.group.position.x,
+          facingLookPoint.z - this.group.position.z
+        );
+        let diff = desiredYaw - this.group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.group.rotation.y += diff * Math.min(1, dt * 7.0);
+      } else if (this.searching && !target) {
+        const elapsedSearch = SEARCH_DURATION - this.searchTimer;
+        const desiredYaw = this.searchLookBaseYaw + Math.sin(elapsedSearch * 2.1) * 0.95;
+        let diff = desiredYaw - this.group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.group.rotation.y += diff * Math.min(1, dt * 5.0);
       }
 
       if (target) {
-        // Direct smooth steering when line-of-sight is clear (eliminates robotic grid zigzagging!)
-        const directLOS =
-          dist < 16 &&
-          nav.isLineOfSightClear(
-            new THREE.Vector3(this.group.position.x, 1.4, this.group.position.z),
-            new THREE.Vector3(target.x, 1.4, target.z)
-          );
+        const fromPt = new THREE.Vector3(this.group.position.x, 1.4, this.group.position.z);
+        const toPt = new THREE.Vector3(target.x, 1.4, target.z);
+        const directClear =
+          this.distTo(target) < 16 &&
+          (nav.isWalkLineClear
+            ? nav.isWalkLineClear(fromPt, toPt)
+            : nav.isLineOfSightClear(fromPt, toPt));
 
         let nextPt = target;
-        if (!directLOS) {
+        if (!directClear) {
           this.pathTimer -= dt;
-          if (this.pathTimer <= 0 || this.cachedPath.length === 0) {
+          const goalMoved =
+            !this.cachedPathGoal || this.cachedPathGoal.distanceTo(target) > 0.8;
+          if (this.pathTimer <= 0 || this.cachedPath.length === 0 || goalMoved) {
             this.cachedPath = nav.findPath(this.group.position, target);
+            this.cachedPathGoal = target.clone();
             this.pathTimer = 0.22;
           }
           if (this.cachedPath.length > 1) {
             nextPt = this.cachedPath[1];
           }
+        } else {
+          this.cachedPath = [];
+          this.cachedPathGoal = null;
         }
 
         const dx = nextPt.x - this.group.position.x;
         const dz = nextPt.z - this.group.position.z;
         const dLen = Math.hypot(dx, dz);
         if (dLen > 0.1) {
-          // Ease slightly when arriving at patrol/investigate target so it never snaps abruptly
           const arriveFactor =
-            this.mode === 'chase' ? 1.0 : Math.min(1.0, dLen / 0.85);
+            this.mode === 'chase' && !this.lockerCheck ? 1.0 : Math.min(1.0, dLen / 0.85);
           desiredVx = (dx / dLen) * moveSpeed * arriveFactor;
           desiredVz = (dz / dLen) * moveSpeed * arriveFactor;
         }
@@ -452,9 +861,14 @@ export class UnknownEntity {
         this.group.position.x += this.velX * dt;
         this.group.position.z += this.velZ * dt;
 
-        // Smooth natural turning toward velocity direction (or face player closely when lunging)
-        const faceX = this.mode === 'chase' && dist < 3.5 ? player.pos.x - this.group.position.x : this.velX;
-        const faceZ = this.mode === 'chase' && dist < 3.5 ? player.pos.z - this.group.position.z : this.velZ;
+        const faceX =
+          this.mode === 'chase' && !this.searching && !this.lockerCheck && dist < 3.5 && this.canSeePlayer(player, nav, false)
+            ? player.pos.x - this.group.position.x
+            : this.velX;
+        const faceZ =
+          this.mode === 'chase' && !this.searching && !this.lockerCheck && dist < 3.5 && this.canSeePlayer(player, nav, false)
+            ? player.pos.z - this.group.position.z
+            : this.velZ;
         const desiredYaw = Math.atan2(faceX, faceZ);
         let diff = desiredYaw - this.group.rotation.y;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -473,20 +887,25 @@ export class UnknownEntity {
       if (
         !player.hiddenLocker &&
         dist < catchRadius &&
-        (this.mode === 'chase' || this.mode === 'stalk' || this.mode === 'investigate')
+        (this.mode === 'chase' || this.mode === 'stalk' || this.mode === 'investigate') &&
+        nav.isLineOfSightClear(
+          new THREE.Vector3(this.group.position.x, 1.5, this.group.position.z),
+          new THREE.Vector3(player.pos.x, player.eyeHeight, player.pos.z)
+        )
       ) {
-        this.mode = 'stand';
-        this.velX = 0;
-        this.velZ = 0;
-        this.currentSpeed = 0;
-        this.onCatchCb?.();
+        this.triggerCatchNow();
         return;
       }
+
+      this.trackedInvestigateTarget = this.investigateTarget;
+      this.trackedMode = this.mode;
     } else {
       // Smoothly bleed speed down when standing/frozen
       this.velX *= Math.max(0, 1 - dt * 10);
       this.velZ *= Math.max(0, 1 - dt * 10);
       this.currentSpeed = Math.hypot(this.velX, this.velZ);
+      this.trackedInvestigateTarget = this.investigateTarget;
+      this.trackedMode = this.mode;
     }
 
     // Advance stride phase strictly proportional to ACTUAL ground speed (eliminates foot-sliding!)
