@@ -295,6 +295,8 @@ export interface FacelessEntityRig {
   stolenSpotTarget: THREE.Object3D;
   mistPoints: THREE.Points;
   faceMat: THREE.MeshStandardMaterial;
+  /** Set only on the double: the lantern it holds. Stolen parts are never grafted onto that body. */
+  carried?: THREE.Object3D;
   /** Living flesh replaces the dead limb once that part has been taken. */
   setLiving: (part: 'arm' | 'leg', on: boolean) => void;
 }
@@ -428,7 +430,7 @@ export async function buildPatientDouble(lantern: THREE.Object3D): Promise<Facel
   root.add(carried);
   placeInHand(grip, carried);
 
-  // Nothing is grafted onto this one, so the stolen-part hooks stay empty.
+  // The rig interface needs these, but they stay hidden: nothing is grafted onto this body.
   const beam = createStolenBeam();
   const mistPoints = createMist();
   mistPoints.visible = false;
@@ -436,6 +438,7 @@ export async function buildPatientDouble(lantern: THREE.Object3D): Promise<Facel
     root,
     parts,
     grip,
+    carried,
     bodyY: parts.Body.position.y,
     eyeGroup,
     earGroup: new THREE.Group(),
@@ -553,6 +556,21 @@ export async function buildSmoothPlayerShell(): Promise<PlayerShell> {
   };
 }
 
+/** Fallback first-person hand: a plain fist, with a plain torch or blade so you still know what you hold. */
+function plainHand(kind: 'flash' | 'knife' | 'open' | 'open_blood'): THREE.Group {
+  const hand = new THREE.Group();
+  const add = (geo: THREE.BufferGeometry, color: number, z: number, y = 0) => {
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.8 }));
+    mesh.position.set(0, y, z);
+    hand.add(mesh);
+  };
+  add(new THREE.SphereGeometry(0.045, 16, 12), kind === 'open_blood' ? 0x5a1a16 : 0x6a5548, 0);
+  add(new THREE.CapsuleGeometry(0.036, 0.3, 6, 14).rotateX(Math.PI / 2), 0x4a3c1c, 0.2, -0.02);
+  if (kind === 'flash') add(new THREE.CylinderGeometry(0.024, 0.02, 0.2, 16).rotateX(-Math.PI / 2), 0x17181a, -0.06, 0.03);
+  if (kind === 'knife') add(new THREE.BoxGeometry(0.006, 0.028, 0.17), 0x8a8f94, -0.12, 0.02);
+  return hand;
+}
+
 /** First-person right hand and whatever it holds; the model is already in view space. */
 export async function buildSmoothFirstPersonHand(
   kind: 'flash' | 'knife' | 'open' | 'open_blood'
@@ -564,7 +582,7 @@ export async function buildSmoothFirstPersonHand(
   } catch (error) {
     console.error('First-person hand model failed to load', error);
   }
-  if (!source) return hand;
+  if (!source) return plainHand(kind);
   hand.add(source.clone(true));
   hand.traverse((o) => {
     const mesh = o as THREE.Mesh;

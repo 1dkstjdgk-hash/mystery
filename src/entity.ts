@@ -291,7 +291,8 @@ export class UnknownEntity {
 
   /** Updates the grafted living human parts on the Faceless Shadow Entity! */
   public async refreshStolenTrophies(): Promise<void> {
-    if (!this.rig) return;
+    // The double on the bridge is you, whole: none of your stolen parts belong on it.
+    if (!this.rig || this.rig.carried) return;
     this.rig.eyeGroup.visible = this.state.hasLost('eye');
     this.rig.earGroup.visible = this.state.hasLost('ear');
     this.rig.flashlightGroup.visible = this.state.hasLost('flashlight');
@@ -1013,6 +1014,7 @@ export class UnknownEntity {
     const b = this.strideBlend;
     const ch = this.chaseBlend;
     const hasFlash = this.rig.flashlightGroup.visible;
+    const carried = this.rig.carried;
     const breath = Math.sin(time * 1.75);
 
     const lerp = (cur: number, tgt: number, rate = k) => cur + (tgt - cur) * rate;
@@ -1076,11 +1078,11 @@ export class UnknownEntity {
       parts.ArmL.rotation.z = lerp(parts.ArmL.rotation.z, 0.06 + ch * 0.06 * b);
     }
     if (parts.ArmR) {
-      parts.ArmR.rotation.x = lerp(parts.ArmR.rotation.x, armR);
+      parts.ArmR.rotation.x = lerp(parts.ArmR.rotation.x, carried ? -0.3 + breath * 0.015 : armR);
       parts.ArmR.rotation.z = lerp(parts.ArmR.rotation.z, hasFlash ? -0.14 : -0.06 - ch * 0.06 * b);
     }
     if (parts.ForeL) parts.ForeL.rotation.x = lerp(parts.ForeL.rotation.x, foreL);
-    if (parts.ForeR) parts.ForeR.rotation.x = lerp(parts.ForeR.rotation.x, foreR);
+    if (parts.ForeR) parts.ForeR.rotation.x = lerp(parts.ForeR.rotation.x, carried ? -1.0 : foreR);
 
     // 4. HEAD STABILIZATION & UNCANNY PREDATOR LOCK (Body leans forward, Head stays eerily locked straight on YOU!)
     if (parts.Head) {
@@ -1105,5 +1107,6 @@ export class UnknownEntity {
     }
 
     if (hasFlash) placeInHand(this.rig.grip, this.rig.flashlightGroup);
+    if (carried) placeInHand(this.rig.grip, carried);
   }
 }

@@ -221,10 +221,6 @@ export class LastNightBridgeGame {
       'door',
       'steel_door',
       'locker',
-      'ear',
-      'eyeball',
-      'arm',
-      'foot',
       'lantern',
     ]);
     await characters;
@@ -617,6 +613,8 @@ export class LastNightBridgeGame {
       this.audio.setEarStolen(this.state.hasLost('ear'));
     }
 
+    if (ch === 5) await this.warmUpDouble(token);
+    if (token !== this.runToken) return;
     await this.entity.setup();
     await this.warmUpViews(token);
     if (token !== this.runToken) return;
@@ -2689,6 +2687,17 @@ export class LastNightBridgeGame {
     this.asEntityEye(() => this.renderer.render(this.scene, this.entity.entityCamera));
     this.entity.group.visible = shown;
     this.renderer.setRenderTarget(null);
+  }
+
+  /** The double's lantern changes the light setup, so its first frame is drawn behind the black screen too. */
+  private async warmUpDouble(token: number): Promise<void> {
+    await this.entity.setup('man');
+    if (token !== this.runToken) return;
+    const shown = this.entity.group.visible;
+    this.entity.group.visible = true;
+    this.renderer.setRenderTarget(null);
+    this.post.render();
+    this.entity.group.visible = shown;
   }
 
   private animate = (): void => {

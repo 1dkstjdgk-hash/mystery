@@ -12,6 +12,7 @@ vi.mock('../src/entityMesh', () => {
     const eyeGroup = new THREE.Group();
     const earGroup = new THREE.Group();
     const flashlightGroup = new THREE.Group();
+    flashlightGroup.visible = false; // hidden until stolen, as in the real rig
     const stolenSpot = new THREE.SpotLight();
     const stolenSpotTarget = new THREE.Object3D();
     flashlightGroup.add(stolenSpot, stolenSpotTarget);
@@ -65,7 +66,7 @@ vi.mock('../src/entityMesh', () => {
 
   return {
     buildFacelessShadowEntity: async () => makeRig(),
-    buildPatientDouble: async () => makeRig(),
+    buildPatientDouble: async () => ({ ...makeRig(), carried: new THREE.Group() }),
     placeInHand: vi.fn(),
     buildSmoothPlayerShell: makeShell,
   };
@@ -121,13 +122,17 @@ function createLocker(id: string, x: number, z: number): LockerSpot {
   };
 }
 
-async function createEntity(stolen: Array<'ear' | 'eye' | 'flashlight' | 'leg' | 'arm'> = []) {
+async function createEntity(
+  stolen: Array<'ear' | 'eye' | 'flashlight' | 'leg' | 'arm'> = [],
+  kind: 'ghost' | 'man' = 'ghost'
+) {
   const scene = new THREE.Scene();
   const state = new GameStateManager();
   state.data.stolenParts = [...stolen];
   const audio = createMockAudio();
-  const entity = new UnknownEntity(scene, {} as AssetLibrary, state, audio);
-  await entity.setup();
+  const assets = { instantiateModel: async () => new THREE.Group() } as unknown as AssetLibrary;
+  const entity = new UnknownEntity(scene, assets, state, audio);
+  await entity.setup(kind);
   entity.baseSpeed = 4.0;
   return { entity, state, audio };
 }
@@ -535,5 +540,13 @@ describe('UnknownEntity navigation and compatibility', () => {
     entity.mode = 'chase';
     step(entity, player, blockedNav, 1.0);
     expect(entity.group.position.z).toBeGreaterThan(2.5);
+  });
+
+  it('grafts the stolen flashlight onto the entity but never onto the double on the bridge', async () => {
+    for (const [kind, carriesBeam] of [['ghost', true], ['man', false]] as const) {
+      const { entity } = await createEntity(['flashlight'], kind);
+      entity.showAt(new THREE.Vector3(0, 0, 0), 'stand');
+      expect(entity.getStolenBeamWorldRay() !== null).toBe(carriesBeam);
+    }
   });
 });
