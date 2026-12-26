@@ -19,6 +19,10 @@ const groups = {
 };
 const lanterns = ['lan_0', 'lan_1', 'lan_2'];
 
+export function initialLayer(chapter: ChapterId): Layer {
+  return chapter === 2 || chapter === 5 ? 'reality' : 'dream';
+}
+
 function count(flags: Record<string, any>, keys: string[]) {
   return keys.filter(key => flags[key] === true).length;
 }
@@ -38,8 +42,8 @@ export function repairProgress(save: GameSaveState): GameSaveState {
     doors.add('ch3_exit');
   }
   if (save.chapter === 4 && flags.relCount === 3) doors.add('ch4_bridge_gate');
-  // Chapter 5's seal is a collider controlled by lightLantern, not a door.
-  return { ...save, zoneFlags: flags, openDoors: [...doors] };
+  const layer = save.chapter === 2 && flags.valveShut ? 'reality' : save.layer;
+  return { ...save, layer, zoneFlags: flags, openDoors: [...doors] };
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -81,7 +85,8 @@ export function normalizeSave(raw: unknown): GameSaveState | null {
     if (flags.fuses === 2 || flags.readNews) flags.fuse_a = flags.fuse_b = true;
     if (flags.readNews) flags.power = true;
   }
-  const layer = legacy ? (ch === 5 || realityPatches.includes(patches[ch]) ? 'reality' : 'dream') : raw.layer;
+  if (legacy && ch === 2 && (flags.br_2 || flags.brCount === 3)) flags.valveShut = true;
+  const layer = legacy ? (realityPatches.includes(patches[ch]) ? 'reality' : initialLayer(ch)) : raw.layer;
   if (layer !== 'dream' && layer !== 'reality') return null;
   return repairProgress({
     version: 3, layer, code, morgueCode, chapter: ch,
@@ -96,7 +101,9 @@ export function objectiveFor(chapter: ChapterId, layer: Layer, flags: Record<str
   if (layer === 'dream') {
     switch (chapter) {
       case 1: return flags.ch1Chase ? '다리 쪽으로 물러나자' : '308호 밖으로 나가 흔들다리 쪽으로 가자';
-      case 2: return flags.valveShut ? '308호 침대로 돌아가 잠에서 깨자' : '동관 중앙 수치료실에서 밸브를 잠그자';
+      case 2:
+        if (!flags.valveShut) return '수치료실의 물을 멈추자';
+        break;
       case 3: return '앞쪽 화물 승강기를 타고 지상으로 올라가자';
       case 4: return '안개 낀 정원을 가로질러 북쪽 정문으로 가자';
     }
@@ -120,8 +127,9 @@ export function objectiveFor(chapter: ChapterId, layer: Layer, flags: Record<str
     case 2: {
       const breakers = count(flags, groups.brCount);
       if (breakers === 3) return '북쪽 지하 영안실 계단으로 내려가자';
-      if (!flags.valveShut) return `308호 침대에 누워 꿈속 수치료실로 가자 (차단기 ${breakers}/3)`;
-      return `301·304호와 의무기록실의 차단기를 내리자 (${breakers}/3)`;
+      if (!flags.valveShut) return `물에 잠긴 수치료실을 지나갈 방법을 찾자 (차단기 ${breakers}/3)`;
+      const rooms = ['304호', '301호', '동쪽 의무기록실'].filter((_, i) => !flags[groups.brCount[i]]);
+      return `${rooms.join('·')}의 차단기를 내리자 (${breakers}/3)`;
     }
     case 3: {
       if (flags.gotCourtyardKey) return '북동쪽 비상구 계단으로 올라가 정원으로 나가자';

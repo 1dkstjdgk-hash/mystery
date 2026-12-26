@@ -56,17 +56,31 @@ describe('local storage', () => {
     expect(items.get(key)).toBe(before);
   });
 
+  it.each([1, 2, 3, 4, 5] as const)('starts chapter %i in its intended layer', chapter => {
+    const manager = new GameStateManager();
+    manager.resetNew(chapter);
+    const layer = chapter === 2 || chapter === 5 ? 'reality' : 'dream';
+    expect(manager.data.layer).toBe(layer);
+    expect(manager.load()).toBe(true);
+    expect(manager.data).toMatchObject({ chapter, layer });
+  });
+
   it('round trips explicit dreams even after a reality patch', () => {
     const manager = new GameStateManager();
     expect(manager.load()).toBe(false);
     manager.resetNew(2);
-    manager.data.zoneFlags = { br_1: true, brCount: 99, valveShut: true };
+    manager.data.layer = 'dream';
+    manager.data.zoneFlags = { br_1: true, brCount: 99, valveShut: false };
     manager.applyRealityPatch('ch2_hall_flooded');
     expect(manager.save()).toBe(true);
     const resume = new GameStateManager();
     expect(resume.load()).toBe(true);
     expect(resume.data).toMatchObject({ version: 3, chapter: 2, layer: 'dream',
-      zoneFlags: { brCount: 1, br_1: true, valveShut: true } });
+      zoneFlags: { brCount: 1, br_1: true, valveShut: false } });
+    resume.data.zoneFlags.valveShut = true;
+    expect(resume.save()).toBe(true);
+    expect(resume.load()).toBe(true);
+    expect(resume.data).toMatchObject({ layer: 'reality', zoneFlags: { valveShut: true, br_1: true } });
   });
 });
 
@@ -88,8 +102,24 @@ describe('normalization', () => {
       zoneFlags: { fuse_a: true, fuse_b: true, fuses: 2 } });
     expect(legacy.zoneFlags).toEqual({ fuses: 2 });
     expect(normalizeSave(migrated)).toEqual(migrated);
-    expect(normalizeSave({ ...legacy, chapter: 2 })?.layer).toBe('dream');
+    expect(normalizeSave({ ...legacy, chapter: 2 })?.layer).toBe('reality');
     expect(normalizeSave({ ...legacy, chapter: 5 })?.layer).toBe('reality');
+  });
+
+  it.each([{ br_2: true }, { brCount: 3 }, { br_2: true, brCount: 1 }])(
+    'migrates legacy east access before recounting %j', zoneFlags => {
+      const { version, layer, ...legacy } = fresh();
+      const save = normalizeSave({ ...legacy, chapter: 2, zoneFlags });
+      expect(save).toMatchObject({ layer: 'reality', zoneFlags: { valveShut: true } });
+      expect(save?.zoneFlags.brCount).toBe(zoneFlags.br_2 ? 1 : 0);
+      expect(normalizeSave(save)).toEqual(save);
+    });
+
+  it('leaves legacy west-only progress flooded', () => {
+    const { version, layer, ...legacy } = fresh();
+    const save = normalizeSave({ ...legacy, chapter: 2, zoneFlags: { br_0: true, br_1: true, brCount: 2 } });
+    expect(save?.zoneFlags.valveShut).toBeFalsy();
+    expect(save?.layer).toBe('reality');
   });
 
   it('keeps a single legacy fuse collectible distinct from the remaining fuse', () => {
@@ -136,11 +166,20 @@ describe('progress repair', () => {
 });
 
 describe('objectives', () => {
-  it.each<[ChapterId, string]>([[1, '흔들다리'], [2, '밸브'], [3, '승강기'], [4, '정문']])(
+  it.each<[ChapterId, string]>([[1, '흔들다리'], [2, '물을 멈추자'], [3, '승강기'], [4, '정문']])(
     'chapter %i dream', (ch, target) => expect(objectiveFor(ch, 'dream', {})).toContain(target));
   it('updates when chased or returning from the valve', () => {
     expect(objectiveFor(1, 'dream', { ch1Chase: true })).toContain('물러나');
-    expect(objectiveFor(2, 'dream', { valveShut: true })).toContain('침대');
+    expect(objectiveFor(2, 'dream', { valveShut: true })).toContain('차단기');
+  });
+  it('only directs the player east after draining the hall', () => {
+    const west = { br_0: true, br_1: true };
+    const flooded = objectiveFor(2, 'reality', west);
+    expect(flooded).toContain('차단기 2/3');
+    expect(flooded).not.toMatch(/침대|꿈|밸브|의무기록실/);
+    const drained = objectiveFor(2, 'reality', { ...west, valveShut: true });
+    expect(drained).toContain('동쪽 의무기록실');
+    expect(drained).not.toMatch(/301|304/);
   });
   it.each<[ChapterId, Record<string, boolean>, string]>([
     [1, {}, '끊어진 다리'], [1, { checkedBridge: true }, '밧줄을 찾아 배수로'],
@@ -149,7 +188,7 @@ describe('objectives', () => {
     [1, { atOffice: true }, '관리동'], [1, { officeOpen: true }, '0/2'],
     [1, { fuse_b: true }, '1/2'], [1, { fuse_a: true, fuse_b: true }, '배전함'],
     [1, { power: true }, '신문'], [1, { readNews: true }, '침대'],
-    [2, {}, '308호'], [2, { valveShut: true }, '301'], [2, { valveShut: true, br_0: true }, '1/3'],
+    [2, {}, '물에 잠긴 수치료실'], [2, { valveShut: true }, '301'], [2, { valveShut: true, br_0: true }, '1/3'],
     [2, all('br'), '계단'], [3, {}, '0/3'], [3, { sp_0: true, sp_2: true }, '2/3'],
     [3, all('sp'), '자물쇠'], [3, { vaultOpen: true }, '열쇠'], [3, { gotCourtyardKey: true }, '비상구'],
     [4, {}, '0/3'], [4, { rel_1: true, usedShrine: true }, '1/3'], [4, all('rel', 1), '다리'],

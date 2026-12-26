@@ -1,4 +1,4 @@
-import { normalizeSave } from './progress';
+import { initialLayer, normalizeSave } from './progress';
 import {
   BodyPartId,
   BodyPartMeta,
@@ -276,7 +276,7 @@ export class GameStateManager {
   public resetNew(startChapter: ChapterId = 1): void {
     this.data = this.createFresh();
     this.data.chapter = startChapter;
-    this.data.layer = startChapter === 5 ? 'reality' : 'dream';
+    this.data.layer = initialLayer(startChapter);
     this.data.maxChapterUnlocked = Math.max(startChapter, 1) as ChapterId;
     this.save();
   }
