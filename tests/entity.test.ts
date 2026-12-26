@@ -549,4 +549,34 @@ describe('UnknownEntity navigation and compatibility', () => {
       expect(entity.getStolenBeamWorldRay() !== null).toBe(carriesBeam);
     }
   });
+
+  it('cannot notice or catch you at the start, and can again once you have left and the head start is over', async () => {
+    const { entity } = await createEntity(['eye', 'ear']);
+    let caught = 0;
+    entity.onCatch(() => caught++);
+    entity.waypoints = [new THREE.Vector3(0, 0, 3), new THREE.Vector3(0, 0, 30)];
+    entity.showAt(new THREE.Vector3(0, 0, 4), 'patrol', new THREE.Vector3(0, 0, 0));
+    entity.startGrace(new THREE.Vector3(0, 0, 0), 2);
+    const player = createMockPlayer(new THREE.Vector3(0, 0, 0));
+    player.noiseLevel = 1;
+
+    step(entity, player, openNav, 8);
+    expect(caught).toBe(0);
+    expect(entity.mode).toBe('patrol');
+    // The patrol point beside the start is left out, so it walked away.
+    expect(entity.group.position.z).toBeGreaterThan(15);
+
+    player.pos.set(0, 0, entity.group.position.z - 5);
+    player.lastNoisePos.copy(player.pos);
+    step(entity, player, openNav, 1);
+    expect(entity.inGrace).toBe(true);
+    expect(entity.mode).toBe('patrol');
+    // Found right beside it: it stares first, and only then can it catch you.
+    player.pos.set(entity.group.position.x, 0, entity.group.position.z + 0.8);
+    step(entity, player, openNav, 1.5);
+    expect(entity.inGrace).toBe(false);
+    expect(caught).toBe(0);
+    step(entity, player, openNav, 3);
+    expect(caught).toBeGreaterThan(0);
+  });
 });

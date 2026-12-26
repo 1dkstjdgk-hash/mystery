@@ -32,6 +32,9 @@ const LOCKER_HABIT_RANGE = 14.0;
 const LOCKER_INSPECT_DELAY = 1.0;
 const LOCKER_FRONT_ARRIVAL = 0.85;
 const TARGET_ARRIVAL_DIST = 1.2;
+const FIRST_STARE = 2.0;
+const GRACE_RADIUS = 10.0; // the start room and the first step out of its door
+const GRACE_KEEP_AWAY = 17.0; // patrol points this close to the start are skipped meanwhile
 
 interface LockerMemoryEntry {
   locker: LockerSpot;
@@ -93,6 +96,8 @@ export class UnknownEntity {
   private lockerCheck: ActiveLockerCheck | null = null;
   private trackedInvestigateTarget: THREE.Vector3 | null = null;
   private trackedMode: EntityMode = 'stand';
+  private firstMeeting = false; // it stares longer the first time it finds you after you wake
+  private grace: { origin: THREE.Vector3; left: number } | null = null;
 
   private state: GameStateManager;
   private audio: HorrorAudio;
@@ -353,7 +358,40 @@ export class UnknownEntity {
     return { dist, rel: rightDot >= 0 ? 'right' : 'left' };
   }
 
+  /**
+   * Fair start: until you have left the place you woke up in, and for `seconds` after that,
+   * it neither notices nor catches you and its patrol stays away from there.
+   */
+  public startGrace(origin: THREE.Vector3, seconds: number): void {
+    this.grace = { origin: origin.clone(), left: seconds };
+    this.firstMeeting = true;
+  }
+
+  public get inGrace(): boolean {
+    return this.grace !== null;
+  }
+
+  /** Stands and stares before it starts moving, so its arrival can be seen and answered. */
+  public holdStare(seconds: number): void {
+    this.freezeStareTimer = seconds;
+  }
+
+  private tickGrace(dt: number, player: PlayerController): void {
+    if (!this.grace) return;
+    const { origin } = this.grace;
+    if (Math.hypot(player.pos.x - origin.x, player.pos.z - origin.z) > GRACE_RADIUS) this.grace.left -= dt;
+    if (this.grace.left <= 0) this.grace = null;
+  }
+
+  private patrolPointAllowed(point: THREE.Vector3): boolean {
+    if (!this.grace) return true;
+    const { origin } = this.grace;
+    return Math.hypot(point.x - origin.x, point.z - origin.z) > GRACE_KEEP_AWAY;
+  }
+
   public showAt(pos: THREE.Vector3, mode: EntityMode = 'stand', lookAt?: THREE.Vector3): void {
+    this.grace = null;
+    this.firstMeeting = false;
     this.group.position.copy(pos);
     this.mode = mode;
     this.group.visible = true;
@@ -378,6 +416,7 @@ export class UnknownEntity {
   }
 
   public hide(): void {
+    this.grace = null;
     this.group.visible = false;
     this.active = false;
     this.mode = 'stand';
@@ -427,7 +466,7 @@ export class UnknownEntity {
     player: PlayerController,
     nav: GridNav
   ): boolean {
-    if (player.hiddenLocker) return false;
+    if (player.hiddenLocker || this.grace) return false;
     const hasEye = this.state.hasLost('eye');
     const flashFactor = player.flashOn ? 1.4 : 0.45;
     const crouchFactor = player.crouching ? 0.68 : 1.0;
@@ -455,6 +494,7 @@ export class UnknownEntity {
   }
 
   private canHearPlayer(player: PlayerController, hasEar: boolean): boolean {
+    if (this.grace) return false;
     const hearRange = hasEar ? 28.0 : 12.5;
     const noiseDist = Math.hypot(
       this.group.position.x - player.lastNoisePos.x,
@@ -525,12 +565,16 @@ export class UnknownEntity {
     this.searchTimer = SEARCH_DURATION;
     this.lockerCheck = null;
     this.checkedLockerIds.clear();
+    if (this.firstMeeting) {
+      this.firstMeeting = false;
+      this.freezeStareTimer = FIRST_STARE;
+    }
     if (triggerAlert) {
       // ZERO jumpscare sting! Instead: a quiet, chilling low hum & silent uncanny pause as it locks onto you!
       this.audio.play('riser', 0.32, 0.74, true);
       this.audio.play3D('ghost_breath', this.group.position, player.pos, 18, 0.42);
       if (dist > 5.2) {
-        this.freezeStareTimer = 0.72;
+        this.freezeStareTimer = Math.max(this.freezeStareTimer, 0.72);
       }
       this.onAlertCb?.('sight');
     }
@@ -585,6 +629,7 @@ export class UnknownEntity {
     const dist = this.distTo(player.pos);
 
     if (this.mode !== 'stand' && player.control) {
+      this.tickGrace(dt, player);
       // Detect external overrides from game.ts (e.g., Q-sync overload or loud breaker/drawer events)
       const externalTargetChanged = this.investigateTarget !== this.trackedInvestigateTarget;
       const externalModeChanged = this.mode !== this.trackedMode;
@@ -768,7 +813,12 @@ export class UnknownEntity {
           if (this.distTo(wp) < 1.1) {
             this.waypointIdx = (this.waypointIdx + 1) % this.waypoints.length;
           }
-          target = this.waypoints[this.waypointIdx % this.waypoints.length];
+          for (let i = 0; i < this.waypoints.length; i++) {
+            if (this.patrolPointAllowed(this.waypoints[this.waypointIdx % this.waypoints.length])) break;
+            this.waypointIdx = (this.waypointIdx + 1) % this.waypoints.length;
+          }
+          const next = this.waypoints[this.waypointIdx % this.waypoints.length];
+          target = this.patrolPointAllowed(next) ? next : null;
           moveSpeed = 2.35 * legBonus;
         }
       } else if (this.mode === 'chase') {
@@ -938,6 +988,8 @@ export class UnknownEntity {
       const catchRadius = hasArm ? 1.5 : 1.05;
       if (
         !player.hiddenLocker &&
+        !this.grace &&
+        this.freezeStareTimer <= 0 &&
         dist < catchRadius &&
         (this.mode === 'chase' || this.mode === 'stalk' || this.mode === 'investigate') &&
         nav.isLineOfSightClear(

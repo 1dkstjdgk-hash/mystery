@@ -67,6 +67,8 @@ export class LastNightBridgeGame {
   /** Lights and markers that exist only while the current scene plays */
   private sceneProps = new THREE.Group();
   private loading = false;
+  private releasedAt = 0;
+  private quickCatches = 0;
 
   // Dynamic shader/visual state
   private clock = new THREE.Clock();
@@ -956,6 +958,7 @@ export class LastNightBridgeGame {
   private async handleEntityCatch(): Promise<void> {
     if (this.phase === 'cutscene' || this.phase === 'title' || this.phase === 'ending') return;
     const token = this.beginScene();
+    this.quickCatches = this.elapsed - this.releasedAt < 75 ? this.quickCatches + 1 : 0;
     this.phase = 'cutscene';
     this.player.control = false;
     // Sudden vacuum of silence — infinitely creepier than a loud jumpscare scream!
@@ -1318,6 +1321,24 @@ export class LastNightBridgeGame {
     );
   }
 
+  /** Sends the entity out from its patrol point farthest from you, and gives you a fair start. */
+  private releaseEntity(): void {
+    const from = this.player.pos;
+    let start = this.entity.waypoints[0];
+    let longest = -1;
+    for (const point of this.entity.waypoints) {
+      const walk = this.world.findPath(from, point).length;
+      if (walk > longest) {
+        longest = walk;
+        start = point;
+      }
+    }
+    this.entity.showAt(start, 'patrol');
+    // Caught again soon after waking: a longer head start each time.
+    this.entity.startGrace(from, 6 + 4 * Math.min(2, this.quickCatches));
+    this.releasedAt = this.elapsed;
+  }
+
   private configureRealityChapterState(ch: ChapterId): void {
     if (ch === 1) {
       if (this.flags.ch1HallStalker) {
@@ -1328,7 +1349,7 @@ export class LastNightBridgeGame {
           new THREE.Vector3(36, 0, 72),
         ];
         this.entity.baseSpeed = 3.85;
-        this.entity.showAt(new THREE.Vector3(29, 0, 68), 'patrol');
+        this.releaseEntity();
       }
     } else if (ch === 2) {
       // Draining the hall opens a shortcut for both of you: its beat grows into a loop through the hall.
@@ -1338,7 +1359,7 @@ export class LastNightBridgeGame {
           : [[12, 18], [12, 47], [28, 48], [12, 47], [12, 18], [28, 18]]
       ).map(([x, z]) => new THREE.Vector3(x, 0, z));
       this.entity.baseSpeed = 3.95;
-      this.entity.showAt(this.flags.valveShut ? new THREE.Vector3(39.5, 0, 25) : new THREE.Vector3(28, 0, 18), 'patrol');
+      this.releaseEntity();
     } else if (ch === 3) {
       this.entity.waypoints = [
         new THREE.Vector3(14, 0, 24),
@@ -1347,7 +1368,7 @@ export class LastNightBridgeGame {
         new THREE.Vector3(10, 0, 17),
       ];
       this.entity.baseSpeed = 4.0;
-      this.entity.showAt(new THREE.Vector3(14, 0, 24), 'patrol');
+      this.releaseEntity();
     } else if (ch === 4) {
       this.entity.waypoints = [
         new THREE.Vector3(16, 0, 38),
@@ -1356,7 +1377,7 @@ export class LastNightBridgeGame {
         new THREE.Vector3(42, 0, 42),
       ];
       this.entity.baseSpeed = 4.1;
-      this.entity.showAt(new THREE.Vector3(22, 0, 20), 'patrol');
+      this.releaseEntity();
     } else if (ch === 5) {
       if (this.chapterHooks?.refs?.allLit?.()) {
         void this.setupBridgeEncounter();
@@ -1368,7 +1389,7 @@ export class LastNightBridgeGame {
           new THREE.Vector3(18, 0, 42),
         ];
         this.entity.baseSpeed = 4.1;
-        this.entity.showAt(new THREE.Vector3(29, 0, 46), 'patrol');
+        this.releaseEntity();
       }
     }
   }
@@ -1417,7 +1438,7 @@ export class LastNightBridgeGame {
       new THREE.Vector3(18, 0, 42),
     ];
     this.entity.baseSpeed = 4.1;
-    this.entity.showAt(new THREE.Vector3(29, 0, 46), 'patrol');
+    this.releaseEntity();
   }
 
   /** All three lanterns lit: the other self waits mid-bridge and the knife is in your hand. */
@@ -1673,6 +1694,7 @@ export class LastNightBridgeGame {
               this.audio.play('scrape', 0.46, 0.85);
               this.entity.baseSpeed = 3.75;
               this.entity.showAt(this.world.at(63, 30), 'chase', this.player.pos);
+              this.entity.holdStare(1.8);
               this.ui.say('녹슨 철문 열쇠를 찾았다. ……저쪽 복도 끝에서 무언가 천천히 걸어오고 있다.', 4.2, true);
             }
             this.autoSaveCheckpoint(false);
@@ -2832,7 +2854,12 @@ export class LastNightBridgeGame {
           this.audio.play('whisper', 0.48, 0.84, true);
           this.ui.say('“……거기서 내 감각으로 훔쳐보고 있었구나.”', 3.6, true);
           // The dream watcher keeps its own rule: it only ever moves while unseen.
-          if (this.entity.group.visible && this.entity.mode !== 'stand' && this.entity.mode !== 'stalk') {
+          if (
+            this.entity.group.visible &&
+            !this.entity.inGrace &&
+            this.entity.mode !== 'stand' &&
+            this.entity.mode !== 'stalk'
+          ) {
             this.entity.investigateTarget = this.player.pos.clone();
             this.entity.mode = this.player.hiddenLocker ? 'investigate' : 'chase';
           }
