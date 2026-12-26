@@ -154,6 +154,7 @@ export function objectiveFor(chapter: ChapterId, layer: Layer, flags: Record<str
     }
     case 5: {
       const lit = count(flags, lanterns);
+      if (lit === 3 && flags.bridgeNear) return '다리 한가운데에서 칼을 내려놓거나 밧줄을 자르자';
       return lit === 3 ? '흔들다리 한가운데로 걸어가자' : `절벽 주변 기억의 등불을 밝히자 (${lit}/3)`;
     }
   }

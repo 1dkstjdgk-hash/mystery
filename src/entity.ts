@@ -372,8 +372,7 @@ export class UnknownEntity {
 
   private canSeePlayer(
     player: PlayerController,
-    nav: GridNav,
-    requireCone: boolean
+    nav: GridNav
   ): boolean {
     if (player.hiddenLocker) return false;
     const hasEye = this.state.hasLost('eye');
@@ -389,7 +388,7 @@ export class UnknownEntity {
     const withinProximity = dist <= proximityRange;
     if (!withinProximity) {
       if (dist >= sightRange) return false;
-      if (requireCone && dist > 0.001) {
+      if (dist > 0.001) {
         const yaw = this.group.rotation.y;
         const dot = (Math.sin(yaw) * dx + Math.cos(yaw) * dz) / dist;
         if (dot < VISION_COS_HALF_ANGLE) return false;
@@ -581,7 +580,7 @@ export class UnknownEntity {
           if (player.hiddenLocker?.id !== lc.locker.id) {
             this.lockerCheck = null;
             this.mode = 'chase';
-            this.lastSeenPos = this.canSeePlayer(player, nav, false)
+            this.lastSeenPos = this.canSeePlayer(player, nav)
               ? player.pos.clone()
               : lc.locker.exitPos.clone();
             this.searching = false;
@@ -615,7 +614,7 @@ export class UnknownEntity {
           }
         } else {
           // Habit-driven locker check (unwitnessed 2nd warning or 3rd+ open)
-          if (this.canSeePlayer(player, nav, true)) {
+          if (this.canSeePlayer(player, nav)) {
             this.startChaseOnSight(player, dist, true);
             target = this.lastSeenPos;
             moveSpeed = this.baseSpeed * legBonus;
@@ -671,7 +670,7 @@ export class UnknownEntity {
           }
         }
       } else if (this.mode === 'patrol' || this.mode === 'investigate') {
-        if (this.canSeePlayer(player, nav, true)) {
+        if (this.canSeePlayer(player, nav)) {
           this.startChaseOnSight(player, dist, true);
           target = this.lastSeenPos;
           moveSpeed = this.baseSpeed * legBonus;
@@ -720,7 +719,7 @@ export class UnknownEntity {
           moveSpeed = 2.35 * legBonus;
         }
       } else if (this.mode === 'chase') {
-        const seesNow = this.canSeePlayer(player, nav, this.searching);
+        const seesNow = this.canSeePlayer(player, nav);
         if (seesNow) {
           this.lastSeenPos = player.pos.clone();
           this.searching = false;
@@ -862,11 +861,11 @@ export class UnknownEntity {
         this.group.position.z += this.velZ * dt;
 
         const faceX =
-          this.mode === 'chase' && !this.searching && !this.lockerCheck && dist < 3.5 && this.canSeePlayer(player, nav, false)
+          this.mode === 'chase' && !this.searching && !this.lockerCheck && dist < 3.5 && this.canSeePlayer(player, nav)
             ? player.pos.x - this.group.position.x
             : this.velX;
         const faceZ =
-          this.mode === 'chase' && !this.searching && !this.lockerCheck && dist < 3.5 && this.canSeePlayer(player, nav, false)
+          this.mode === 'chase' && !this.searching && !this.lockerCheck && dist < 3.5 && this.canSeePlayer(player, nav)
             ? player.pos.z - this.group.position.z
             : this.velZ;
         const desiredYaw = Math.atan2(faceX, faceZ);

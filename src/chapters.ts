@@ -659,7 +659,7 @@ export async function buildChapter3(
 
   world.buildLayout(layout);
   const mirrorPos = await decorateRoom308(world, 20, 52, wakes);
-  world.addHiddenTruthText('0307 · 네가 떨어진 시각', new THREE.Vector3(21.9, 1.85, 31.0), -Math.PI / 2);
+  world.addHiddenTruthText('조각을 이으면, 네가 떨어진 시각', new THREE.Vector3(21.9, 1.85, 31.0), -Math.PI / 2);
   world.addHiddenTruthText('네 눈으로 나를 봐', new THREE.Vector3(6.1, 1.85, 36.5), Math.PI / 2);
 
   await world.addDoor('ch3_308', 'door', 12, 25, true, false);

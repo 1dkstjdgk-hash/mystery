@@ -270,6 +270,19 @@ describe('UnknownEntity losing sight and search', () => {
     expect(entity.group.position.x).toBeLessThan(1.0);
   });
 
+  it('loses a chased player who slips behind its back', async () => {
+    const { entity } = await createEntity();
+    entity.waypoints = [new THREE.Vector3(20, 0, 0)];
+    entity.showAt(new THREE.Vector3(0, 0, 0), 'chase', new THREE.Vector3(0, 0, 6));
+    const player = createMockPlayer(new THREE.Vector3(0, 0, 6));
+    step(entity, player, openNav, 0.2);
+
+    // In clear line of sight, but behind it and out of close range
+    player.pos.set(0, 0, -5);
+    step(entity, player, openNav, 1.0);
+    expect(entity.group.position.z).toBeGreaterThan(1.5);
+  });
+
   it('can re-acquire player by sound during the 3s search', async () => {
     const { entity } = await createEntity();
     entity.waypoints = [new THREE.Vector3(-20, 0, 0)];

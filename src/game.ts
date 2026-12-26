@@ -2726,7 +2726,8 @@ export class LastNightBridgeGame {
           this.bloodFlash = 0.26;
           this.audio.play('whisper', 0.48, 0.84, true);
           this.ui.say('“……거기서 내 감각으로 훔쳐보고 있었구나.”', 3.6, true);
-          if (this.entity.group.visible && this.entity.mode !== 'stand') {
+          // The dream watcher keeps its own rule: it only ever moves while unseen.
+          if (this.entity.group.visible && this.entity.mode !== 'stand' && this.entity.mode !== 'stalk') {
             this.entity.investigateTarget = this.player.pos.clone();
             this.entity.mode = this.player.hiddenLocker ? 'investigate' : 'chase';
           }

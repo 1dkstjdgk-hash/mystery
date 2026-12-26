@@ -196,6 +196,7 @@ describe('objectives', () => {
     [3, all('sp'), '자물쇠'], [3, { vaultOpen: true }, '열쇠'], [3, { gotCourtyardKey: true }, '비상구'],
     [4, {}, '0/3'], [4, { rel_1: true, usedShrine: true }, '1/3'], [4, all('rel', 1), '다리'],
     [5, {}, '0/3'], [5, { lan_1: true, lan_2: true }, '2/3'], [5, all('lan'), '한가운데'],
+    [5, { ...all('lan'), bridgeNear: true }, '칼을 내려놓거나'],
   ])('chapter %i reality %j', (ch, flags, target) => {
     const text = objectiveFor(ch, 'reality', flags);
     expect(text).toContain(target);
