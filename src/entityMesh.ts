@@ -34,7 +34,7 @@ export function createSoftParticleTexture(streak = false): THREE.CanvasTexture {
 
 // Characters are modelled in Blender (tools/characters) from one human base mesh: the patient of
 // room 308, and the same body stretched and dried out into the unknown entity.
-type CharacterFile = 'player' | 'entity' | 'hands';
+type CharacterFile = 'player' | 'entity' | 'hands' | 'gown';
 const loader = new GLTFLoader();
 const files = new Map<CharacterFile, Promise<THREE.Group>>();
 
@@ -44,6 +44,7 @@ const TONE: Record<CharacterFile, Record<string, number>> = {
   player: { skin: 0.42, cloth: 0.29, hair: 0.12, bandage: 0.36, button: 0.6 },
   entity: { skin: 0.42, cloth: 0.62, live: 0.5, button: 0.7 },
   hands: { hand: 0.85, sleeve: 0.7 },
+  gown: { cloth: 0.24, paper: 0.26, inside: 0.4 },
 };
 
 function toneMaterials(name: CharacterFile, scene: THREE.Group): THREE.Group {
@@ -233,11 +234,11 @@ function createTornLids(radius: number): THREE.Mesh[] {
 }
 
 /** Puts eyeballs on the model's eye markers and hands them to the head bone. */
-function mountEyes(figure: Figure, radius: number, forward: number, torn: boolean): THREE.Group {
+function mountEyes(figure: Figure, names: string[], radius: number, forward: number, torn: boolean): THREE.Group {
   const eyes = new THREE.Group();
   figure.root.updateMatrixWorld(true);
   const map = createEyeTexture();
-  for (const name of ['eyeL', 'eyeR']) {
+  for (const name of names) {
     const marker = figure.root.getObjectByName(name);
     if (!marker) continue;
     const at = marker.getWorldPosition(new THREE.Vector3());
@@ -378,7 +379,8 @@ export async function buildFacelessShadowEntity(): Promise<FacelessEntityRig> {
   const figure = await buildFigure('entity', 2.05, 0.15);
   const { root, parts, meshes, grip } = figure;
 
-  const eyeGroup = mountEyes(figure, 0.0165, 0.003, true);
+  // Only your right eye is taken, so a single eye opens in the sealed face.
+  const eyeGroup = mountEyes(figure, ['eyeR'], 0.0165, 0.003, true);
   eyeGroup.visible = false;
   const earGroup = meshes.get('ears') ?? new THREE.Group();
   earGroup.visible = false;
@@ -392,7 +394,7 @@ export async function buildFacelessShadowEntity(): Promise<FacelessEntityRig> {
   const reference = meshes.get('live_ref');
   const living = reference?.material as THREE.Material | undefined;
   reference?.removeFromParent();
-  const limbs = { arm: meshes.get('armL'), leg: meshes.get('legL') };
+  const limbs = { arm: meshes.get('armL'), leg: meshes.get('legR') };
   const dead = limbs.arm?.material as THREE.Material | undefined;
 
   return {
@@ -416,7 +418,7 @@ export async function buildFacelessShadowEntity(): Promise<FacelessEntityRig> {
 export async function buildPatientDouble(lantern: THREE.Object3D): Promise<FacelessEntityRig> {
   const figure = await buildFigure('player', 1.73, 0.09);
   const { root, parts, grip } = figure;
-  const eyeGroup = mountEyes(figure, 0.0122, 0, false);
+  const eyeGroup = mountEyes(figure, ['eyeL', 'eyeR'], 0.0122, 0, false);
 
   const box = new THREE.Box3().setFromObject(lantern);
   const size = box.getSize(new THREE.Vector3());
@@ -449,6 +451,26 @@ export async function buildPatientDouble(lantern: THREE.Object3D): Promise<Facel
   };
 }
 
+/** The empty gown sitting in the drain: a person from afar, nobody inside up close. */
+export async function buildEmptyGown(): Promise<THREE.Group> {
+  const gown = new THREE.Group();
+  try {
+    gown.add((await loadCharacter('gown')).clone(true));
+  } catch (error) {
+    console.error('Empty gown model failed to load', error);
+    const heap = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.2, 0.3, 8, 18),
+      new THREE.MeshStandardMaterial({ color: 0x4a3c1c, roughness: 0.95 })
+    );
+    heap.position.set(0, 0.35, 0.22);
+    gown.add(heap);
+  }
+  gown.traverse((o) => {
+    o.castShadow = o.receiveShadow = true;
+  });
+  return gown;
+}
+
 export interface PlayerShell {
   group: THREE.Group;
   parts: Record<string, THREE.Object3D>;
@@ -467,7 +489,7 @@ export interface PlayerShell {
 export async function buildSmoothPlayerShell(): Promise<PlayerShell> {
   const figure = await buildFigure('player', 1.73, 0.09);
   const { root: group, parts, meshes, grip } = figure;
-  mountEyes(figure, 0.0122, 0, false);
+  mountEyes(figure, ['eyeL', 'eyeR'], 0.0122, 0, false);
 
   // Own copies: these fade with the stolen senses, the double on the bridge does not.
   const own = new Map<THREE.Material, THREE.MeshStandardMaterial>();

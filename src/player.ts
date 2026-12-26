@@ -285,7 +285,6 @@ export class PlayerController {
     this.velocity.set(0, 0, 0);
     this.crouching = false;
     this.sprinting = false;
-    this.flashOn = false;
     this.noiseLevel = 0.35; // closing locker makes slight sound
     this.lastNoisePos.copy(locker.pos);
   }

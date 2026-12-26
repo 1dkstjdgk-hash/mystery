@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ChapterId, Interactable, AABB } from './types';
 import { RectDef, WorldBuilder } from './worldBuilder';
 import { AssetLibrary } from './assets';
+import { buildEmptyGown } from './entityMesh';
 
 export interface ChapterSceneHooks {
   chapter: ChapterId;
@@ -17,6 +18,55 @@ export interface ChapterSceneHooks {
   collapseBridge?: () => void;
   /** Optional chapter references */
   refs: Record<string, any>;
+}
+
+/** A letter folded twice and opened again. */
+function createFoldedLetter(): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(0.21, 0.29, 1, 6);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const row = Math.floor(i / 2);
+    pos.setY(i, row % 2 ? 0.018 : 0.002 + (row === 0 || row === 6 ? 0.012 : 0));
+  }
+  const flat = geo.toNonIndexed();
+  flat.computeVertexNormals();
+  // Lines of unreadable handwriting on yellowed paper, dark enough to stand out on a white sheet.
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 176;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#7d6a45';
+  ctx.fillRect(0, 0, 128, 176);
+  ctx.strokeStyle = '#17130f';
+  ctx.lineWidth = 2;
+  for (let y = 22; y < 160; y += 13) {
+    ctx.beginPath();
+    for (let x = 14; x < (y > 140 ? 60 : 114); x += 3) ctx.lineTo(x, y + Math.sin(x * 1.7 + y) * 3);
+    ctx.stroke();
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const letter = new THREE.Mesh(
+    flat,
+    new THREE.MeshStandardMaterial({ map, color: 0x8c8c8c, roughness: 0.95, side: THREE.DoubleSide })
+  );
+  letter.rotation.y = 0.6;
+  letter.castShadow = letter.receiveShadow = true;
+  return letter;
+}
+
+/** A jagged piece of the bell tower's mirror, propped up so it catches the light. */
+function createMirrorShard(): THREE.Mesh {
+  const outline = [[-0.1, 0], [0.07, -0.01], [0.115, 0.09], [0.05, 0.15], [0.07, 0.27], [-0.03, 0.2], [-0.085, 0.13]];
+  const shape = new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y)));
+  const shard = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.006, bevelEnabled: false }), [
+    new THREE.MeshStandardMaterial({ color: 0x46565e, roughness: 0.12, metalness: 0.35, emissive: 0x10181d }),
+    new THREE.MeshStandardMaterial({ color: 0x2f4a45, roughness: 0.3 }),
+  ]);
+  shard.rotation.set(-0.95, 0.35, 0.1);
+  shard.castShadow = true;
+  return shard;
 }
 
 /** Shared helper: builds uncanny shifting Room 308 elements (haunted mirror, tally marks, wheelchair, blood traces) */
@@ -245,10 +295,12 @@ export async function buildChapter1(
   }
   await world.addProp('ladder', new THREE.Vector3(41.6, -0.4, 81.0), -Math.PI / 2);
 
-  // Drainage tunnel props (307's slumped figure + ladder)
-  const corpse = await world.addProp('ghost', new THREE.Vector3(92, -0.78, 34.5), 0);
-  const head = corpse.getObjectByName('Head');
-  if (head) head.rotation.set(0.6, 0.3, 0.25);
+  // Drainage tunnel props (empty gown marked 307, sitting against the wall + ladder)
+  const gown = await buildEmptyGown();
+  gown.position.set(92, 0, 34.04);
+  gown.scale.setScalar(1.1);
+  world.root.add(gown);
+  world.addCollider(92, 34.3, 0.5, 0.55);
   await world.addProp('ladder', world.at(48, 8, -0.3).add(new THREE.Vector3(0, 0, -0.85)), 0);
 
   // Underground Morgue props + hide locker
@@ -841,14 +893,18 @@ export async function buildChapter4(
   const relic1 = await world.addProp('tag', new THREE.Vector3(6.8, 0.85, 36.2), 0.3, undefined, 2.2);
 
   await world.addProp('gurney', new THREE.Vector3(56.0, 0, 34.0), 0.2, [0.8, 2.0]);
-  const relic2 = await world.addProp('sheath', new THREE.Vector3(56.0, 0.92, 34.0), 0.6, undefined, 1.8);
+  const relic2 = createFoldedLetter();
+  relic2.position.set(56.0, 1.065, 34.0);
+  world.root.add(relic2);
 
   // Surgical Reliquary Altar in Greenhouse corner (reclaim stolen body part!)
   await world.addProp('cart', new THREE.Vector3(53.4, 0, 39.5), Math.PI, [1.0, 0.6]);
   const shrineGlow = world.addPointLight(new THREE.Vector3(53.4, 1.5, 39.5), 0xff4466, 2.8, 6.5, () => true, 0.25);
 
   await world.addProp('desk', new THREE.Vector3(15.0, 0, 8.2), 0, [1.5, 0.7]);
-  const relic3 = await world.addProp('lantern', new THREE.Vector3(15.0, 0.85, 8.2), 0.2);
+  const relic3 = createMirrorShard();
+  relic3.position.set(15.0, 0.83, 8.2);
+  world.root.add(relic3);
 
   // Signs
   world.addWallText('정문 출구', new THREE.Vector3(31, 2.9, 15.8), 0, {
@@ -990,9 +1046,18 @@ export async function buildChapter5(
 
   // 3 Memory Lanterns to dispel the nightmare barrier
   const lit = [false, false, false];
-  await world.addProp('lantern', new THREE.Vector3(8.5, 0.9, 49.0));
-  await world.addProp('lantern', new THREE.Vector3(48.5, 0.9, 49.0));
-  await world.addProp('lantern', new THREE.Vector3(29.0, 0.9, 41.2));
+  // Until it is lit, a lantern holds only an ember: enough to find it, clearly not burning.
+  const ember = new THREE.MeshBasicMaterial({ color: 0x4a1606 });
+  const flames: Array<() => void> = [];
+  for (const [x, z] of [[8.5, 49.0], [48.5, 49.0], [29.0, 41.2]]) {
+    const lantern = await world.addProp('lantern', new THREE.Vector3(x, 0.9, z));
+    const glow = lantern.getObjectByName('Glow') as THREE.Mesh | undefined;
+    const burning = glow?.material;
+    if (glow) glow.material = ember;
+    flames.push(() => {
+      if (glow && burning) glow.material = burning;
+    });
+  }
 
   world.addPointLight(new THREE.Vector3(8.5, 1.6, 49.0), 0xffaa44, 6.5, 12, () => lit[0], 0.15);
   world.addPointLight(new THREE.Vector3(48.5, 1.6, 49.0), 0xffaa44, 6.5, 12, () => lit[1], 0.15);
@@ -1031,6 +1096,7 @@ export async function buildChapter5(
       lit,
       lightLantern: (idx: number) => {
         lit[idx] = true;
+        flames[idx]();
         if (lit[0] && lit[1] && lit[2]) {
           sealBarrier.enabled = false;
         }

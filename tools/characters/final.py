@@ -121,7 +121,7 @@ for part in ('head','armL','armR','legL','legR'):
     else: lo=sub(d1,masks(d1,part)); hi=sub(d3,masks(d3,part)); RL,RH=lo['V'],hi['V']
     VL,VH=P(lo),P(hi); VL[:,2]-=G0; VH[:,2]-=G0
     EH=C.edges(dict(L=hi['L'].reshape(-1))); o=mesh(part,VL,lo['L'],lo['uv'],lo['W']@CM); h=mesh(part+'_hi',VH,hi['L']); col(h,paint(RH,hi['W'],VH,EH,ent))
-    if ent and part in('armL','legL'):
+    if ent and part in('armL','legR'):  # the limbs the story takes
         c=paint(RH,hi['W'],VH,EH,False); a=h.data.color_attributes.new('live','FLOAT_COLOR','POINT'); a.data.foreach_set('color',np.c_[np.clip(c,0,1),np.ones(len(c))].astype(np.float32).ravel())
     act(o); m=o.modifiers.new('d','DECIMATE'); m.ratio=.62 if part=='head' else .5
     if part=='head' and not ent:  # keep the lids and lips intact, thin out the scalp, back and neck
@@ -215,7 +215,7 @@ for tag,ls,mt,ext,size in(('skin',SK,himat('hs','c',900 if not ent else 520,.35 
     ci=image(tag+'_col',size); bake(ls,ci,'EMIT',mt,ext); ni=image(tag+'_nrm',size,True,(.5,.5,1,1)); bake(ls,ni,'NORMAL',mt,ext); ai=image(tag+'_ao',size,True); sc.cycles.samples=48; ao(ls,ai,None); sc.cycles.samples=16
     A=np.empty(size*size*4,np.float32); ai.pixels.foreach_get(A); A=A.reshape(-1,4)[:,:1]; K=np.empty(size*size*4,np.float32); ci.pixels.foreach_get(K); K=K.reshape(-1,4); K[:,:3]*=.30+.70*A; ci.pixels.foreach_set(K.ravel()); IM[tag]=(ci,ni,A)
     if ent and tag=='skin':
-        li=image('skin_live',1024); lm=himat('hl','live',900,.3,.0008); bake([lows['armL'],lows['legL']],li,'EMIT',lm,ext); A2=A.reshape(size,size)[::2,::2].reshape(-1,1); K=np.empty(1024*1024*4,np.float32); li.pixels.foreach_get(K); K=K.reshape(-1,4); K[:,:3]*=.3+.7*A2; li.pixels.foreach_set(K.ravel()); IM['live']=(li,ni,A)
+        li=image('skin_live',1024); lm=himat('hl','live',900,.3,.0008); bake([lows['armL'],lows['legR']],li,'EMIT',lm,ext); A2=A.reshape(size,size)[::2,::2].reshape(-1,1); K=np.empty(1024*1024*4,np.float32); li.pixels.foreach_get(K); K=K.reshape(-1,4); K[:,:3]*=.3+.7*A2; li.pixels.foreach_set(K.ravel()); IM['live']=(li,ni,A)
     log('baked',tag)
 def gm(name,imgs,rough,two=False):
     m=bpy.data.materials.new(name); m.use_nodes=True; t=m.node_tree; p=t.nodes['Principled BSDF']; p.inputs['Roughness'].default_value=rough; p.inputs['Metallic'].default_value=0; a=t.nodes.new('ShaderNodeTexImage'); a.image=imgs[0]; t.links.new(a.outputs[0],p.inputs['Base Color']); b=t.nodes.new('ShaderNodeTexImage'); b.image=imgs[1]; n=t.nodes.new('ShaderNodeNormalMap'); t.links.new(b.outputs[0],n.inputs['Color']); t.links.new(n.outputs[0],p.inputs['Normal']); m.use_backface_culling=not two; return m

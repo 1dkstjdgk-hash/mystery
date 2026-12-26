@@ -64,6 +64,9 @@ export class LastNightBridgeGame {
   private holdItemId = '';
   private holdNeedsRelease = false;
   private keptProgress = new Map<string, number>();
+  /** Lights and markers that exist only while the current scene plays */
+  private sceneProps = new THREE.Group();
+  private loading = false;
 
   // Dynamic shader/visual state
   private clock = new THREE.Clock();
@@ -161,6 +164,10 @@ export class LastNightBridgeGame {
       onNewGame: () => {
         this.audio.unlock();
         this.state.resetNew(1);
+        this.syncCooldown = 0;
+        for (const key of Object.keys(this.storyDiscovered) as Array<keyof typeof this.storyDiscovered>) {
+          this.storyDiscovered[key] = false;
+        }
         this.audio.setEarStolen(false);
         this.ui.refreshBodyHUD();
         void this.startChapter(1, false);
@@ -216,7 +223,6 @@ export class LastNightBridgeGame {
   private async boot(): Promise<void> {
     const characters = preloadCharacters();
     await this.assets.preloadModels([
-      'ghost',
       'bed',
       'door',
       'steel_door',
@@ -307,7 +313,8 @@ export class LastNightBridgeGame {
           this.returnFromNotebook();
           return;
         }
-        if (e.repeat || performance.now() - this.lockPausedAt < 250) return;
+        // The next area is still being built behind the black screen: nothing to pause yet.
+        if (e.repeat || this.loading || performance.now() - this.lockPausedAt < 250) return;
         this.setPaused(!this.paused);
         return;
       }
@@ -316,7 +323,7 @@ export class LastNightBridgeGame {
       if (!this.player.control || this.paused || this.ui.modalOpen) return;
 
       // Flashlight toggle
-      if (e.code === 'KeyF') {
+      if (e.code === 'KeyF' && !this.player.hiddenLocker) {
         this.player.flashOn = !this.player.flashOn;
         this.audio.play('key', 0.45, 1.15, true);
       }
@@ -436,6 +443,14 @@ export class LastNightBridgeGame {
     this.waiters = [];
     this.camTween = null;
     this.fadeTween = null;
+    // A scene cut short, such as by leaving to the title, must not leave its effects behind.
+    this.player.shake = 0;
+    this.blinkEffect = 0;
+    this.rewindEffect = 0;
+    this.world.blackout = false;
+    this.entity.playerShell.visible = false;
+    this.sceneProps.removeFromParent();
+    this.sceneProps.clear();
     return ++this.runToken;
   }
 
@@ -493,12 +508,15 @@ export class LastNightBridgeGame {
     },
     dur: number
   ): Promise<void> {
+    // Looking around adds up full turns: start from the same angle closest to the goal, or the view spins.
+    const endYaw = opts.yaw ?? this.player.yaw;
+    const startYaw = endYaw + Math.atan2(Math.sin(this.player.yaw - endYaw), Math.cos(this.player.yaw - endYaw));
     return new Promise((resolve) => {
       this.camTween = {
         startPos: this.player.pos.clone(),
         endPos: opts.pos ? opts.pos.clone() : this.player.pos.clone(),
-        startYaw: this.player.yaw,
-        endYaw: opts.yaw ?? this.player.yaw,
+        startYaw,
+        endYaw,
         startPitch: this.player.pitch,
         endPitch: opts.pitch ?? this.player.pitch,
         startRoll: this.player.roll,
@@ -517,10 +535,13 @@ export class LastNightBridgeGame {
   // =========================================================================
   private async enterTitleScreen(saveUnreadable = false): Promise<void> {
     const token = this.beginScene();
+    this.loading = false;
     this.phase = 'title';
     this.paused = false;
     this.player.control = false;
     this.releasePointerLock();
+    this.ui.hideAllModals();
+    this.ui.setFade(1);
     this.world.clear();
     this.interactables = [];
     this.audio.stopAllLoops();
@@ -546,6 +567,7 @@ export class LastNightBridgeGame {
   // =========================================================================
   private async startChapter(ch: ChapterId, resume: boolean): Promise<void> {
     const token = this.beginScene();
+    this.loading = true;
     this.phase = 'cutscene';
     this.paused = false;
     this.player.control = false;
@@ -600,15 +622,12 @@ export class LastNightBridgeGame {
     // If jumping directly into Ch.3/4/5 from Chapter Select without prior thefts,
     // seed the story-paced senses (Ear/Eye/Flashlight) so Sensory Hijacking & Identity Erosion shine immediately!
     if (!resume) {
-      if (ch === 3 && !this.state.hasLost('eye')) {
-        this.state.stealSpecificOrNext('eye');
-      } else if (ch === 4) {
-        if (!this.state.hasLost('eye')) this.state.stealSpecificOrNext('eye');
-        if (!this.state.hasLost('flashlight')) this.state.stealSpecificOrNext('flashlight');
-      } else if (ch === 5) {
-        if (!this.state.hasLost('eye')) this.state.stealSpecificOrNext('eye');
-        if (!this.state.hasLost('flashlight')) this.state.stealSpecificOrNext('flashlight');
-        if (!this.state.hasLost('ear')) this.state.stealSpecificOrNext('ear');
+      const due: BodyPartId[] =
+        ch === 3 ? ['eye'] : ch === 4 ? ['eye', 'flashlight'] : ch === 5 ? ['eye', 'flashlight', 'ear'] : [];
+      for (const part of due) {
+        // What the shrine gave back stays yours until you are caught again.
+        if (this.state.hasLost(part) || this.state.data.reclaimedParts.includes(part)) continue;
+        this.state.stealSpecificOrNext(part);
       }
       this.audio.setEarStolen(this.state.hasLost('ear'));
     }
@@ -618,6 +637,7 @@ export class LastNightBridgeGame {
     await this.entity.setup();
     await this.warmUpViews(token);
     if (token !== this.runToken) return;
+    this.loading = false;
     this.registerChapterInteractables(ch);
 
     // Restore unlocked doors & mid-zone progress cleanly on seamless Continue!
@@ -695,6 +715,8 @@ export class LastNightBridgeGame {
     } else {
       await this.startChapterNightmare(ch, token);
     }
+    // Left for the title or another area meanwhile: this world is no longer the one to save.
+    if (token !== this.runToken) return;
     // Auto-save cleanly on entering a new connected area!
     this.autoSaveCheckpoint(ch > 1);
   }
@@ -706,6 +728,7 @@ export class LastNightBridgeGame {
       refs.fuseA.visible = !this.flags.fuse_a;
       refs.fuseB.visible = !this.flags.fuse_b;
       refs.setPowered(!!this.flags.power);
+      if (this.flags.power) this.audio.setLoop('hum', 0.3);
       for (let i = 0; i < 3; i++) {
         if (this.flags[`dr_${i}`] && refs.drawers[i]) refs.drawers[i].position.z += 0.65;
       }
@@ -1231,19 +1254,18 @@ export class LastNightBridgeGame {
       sweepLight.position.set(this.chapterHooks!.standPos.x, 1.5, this.chapterHooks!.standPos.z - 8.5);
       const sweepTgt = new THREE.Object3D();
       sweepTgt.position.set(this.chapterHooks!.standPos.x - 2, 1.2, this.chapterHooks!.standPos.z - 2);
-      this.scene.add(sweepLight, sweepTgt);
+      this.sceneProps.add(sweepLight, sweepTgt);
+      this.scene.add(this.sceneProps);
       sweepLight.target = sweepTgt;
       this.audio.play('ghost_step', 0.75);
       this.ui.say('……누군가 내 손전등을 켜고 복도를 비추고 있다. 내 방 쪽으로.', 3.8, true);
       for (let i = 0; i < 24; i++) {
         sweepTgt.position.x = this.chapterHooks!.standPos.x - 2 + (i / 23) * 4;
         await this.wait(0.11);
-        if (token !== this.runToken) {
-          this.scene.remove(sweepLight, sweepTgt);
-          return;
-        }
+        if (token !== this.runToken) return;
       }
-      this.scene.remove(sweepLight, sweepTgt);
+      this.sceneProps.removeFromParent();
+      this.sceneProps.clear();
     } else if (part === 'leg') {
       // Tilt camera ALL THE WAY DOWN toward the foot of Bed 308 -> limping stagger!
       await this.tweenCam({ eye: 1.22, yaw: baseYaw, pitch: -1.16, roll: 0.08 }, 1.1);
@@ -1582,7 +1604,7 @@ export class LastNightBridgeGame {
       // Drainage Tunnel: empty uniform & note in YOUR OWN handwriting!
       add({
         id: 'ch1_corpse',
-        pos: new THREE.Vector3(92.0, 0.8, 35.0),
+        pos: new THREE.Vector3(92.0, 0.45, 34.4),
         radius: 2.8,
         label: '웅크린 환자복 조사',
         when: () => this.phase === 'reality',
@@ -2685,8 +2707,9 @@ export class LastNightBridgeGame {
       this.asMirror(mirror, () => this.renderer.render(this.scene, mirror.camera));
     }
     this.asEntityEye(() => this.renderer.render(this.scene, this.entity.entityCamera));
-    this.entity.group.visible = shown;
     this.renderer.setRenderTarget(null);
+    this.post.render();
+    this.entity.group.visible = shown;
   }
 
   /** The double's lantern changes the light setup, so its first frame is drawn behind the black screen too. */

@@ -445,8 +445,17 @@ export class HorrorUI {
     this.setModalState(false);
   }
 
+  /** Drops what an interrupted scene left on screen: subtitle, banner and the view from inside a locker. */
+  private clearSceneOverlays(): void {
+    this.say('', 0);
+    this.patchBanner.classList.remove('show');
+    this.bannerTimer = 0;
+    this.setLockerView(false);
+  }
+
   public showTitle(hasSave: boolean, saveUnreadable = false): void {
     this.hideAllModals();
+    this.clearSceneOverlays();
     this.setHudVisible(false);
     this.setClickCaptureHint(false);
     this.titleScreen.classList.remove('hidden');
@@ -734,6 +743,7 @@ export class HorrorUI {
 
   public showEnding(tag: string, title: string, body: string, stats: string): void {
     this.hideAllModals();
+    this.clearSceneOverlays();
     this.setHudVisible(false);
     this.endingScreen.classList.remove('hidden');
     this.setModalState(true);
