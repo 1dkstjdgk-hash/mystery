@@ -888,6 +888,24 @@ export class WorldBuilder implements GridNav {
     return this.isLineOfSightClear(from, to);
   }
 
+  /** How much stands between a sound and an ear: 0 in the open, 1 behind about two metres of wall. */
+  public soundBlocked(from: THREE.Vector3, to: THREE.Vector3): number {
+    const steps = Math.max(4, Math.ceil(Math.hypot(to.x - from.x, to.z - from.z) / 0.4));
+    const metres = Math.hypot(to.x - from.x, to.z - from.z) / steps;
+    const p = new THREE.Vector3();
+    let wall = 0;
+    let door = 0;
+    for (let i = 1; i < steps; i++) {
+      p.lerpVectors(from, to, i / steps);
+      if (this.kindAt(p) === '#') wall += metres;
+      for (const d of this.doors.values()) {
+        const c = d.collider;
+        if (!d.open && p.x > c.minX - 0.2 && p.x < c.maxX + 0.2 && p.z > c.minZ - 0.2 && p.z < c.maxZ + 0.2) door = 0.45;
+      }
+    }
+    return Math.min(1, wall / 2 + door);
+  }
+
   public isLineOfSightClear(from: THREE.Vector3, to: THREE.Vector3): boolean {
     const steps = Math.max(4, Math.ceil(from.distanceTo(to) / 0.6));
     for (let i = 1; i < steps; i++) {

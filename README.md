@@ -24,3 +24,5 @@ npm run dev
 
 ## 에셋 출처
 - 캐릭터 기본 인체: Blender Studio [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/) (CC0). 제작 방법은 `tools/characters/README.md`.
+- 효과음 일부: ["Oculus Audio Pack 01"](https://developers.meta.com/vr/downloads/package/oculus-audio-pack-1/) by Oculus VR, LLC, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). 자르고, 섞고, 음색을 바꿔 사용했습니다.
+- 그 밖의 녹음 효과음: Kenney, rubberduck, Red Eclipse 등 CC0 음원 모음. 파일별 출처와 제작 방법은 `tools/audio/README.md`.

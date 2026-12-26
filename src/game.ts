@@ -8,7 +8,8 @@ import {
   RealityPatchId,
 } from './types';
 import { BODY_PARTS, GameStateManager, REALITY_PATCHES } from './state';
-import { HorrorAudio } from './audio';
+import { Emitter, HorrorAudio } from './audio';
+import { Soundscape } from './soundscape';
 import { AssetLibrary } from './assets';
 import { HorrorPostProcess } from './postprocess';
 import { PlayerController } from './player';
@@ -26,6 +27,8 @@ import {
 import { HorrorUI } from './ui';
 import { endingFor, initialLayer, objectiveFor } from './progress';
 
+const IRON_DOORS = new Set(['service', 'morgue', 'ch2_exit', 'ch3_vault', 'ch3_exit', 'ch4_tower', 'ch4_bridge_gate']);
+
 export class LastNightBridgeGame {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -39,6 +42,7 @@ export class LastNightBridgeGame {
 
   private state = new GameStateManager();
   private audio = new HorrorAudio();
+  private soundscape = new Soundscape(this.audio);
   private assets = new AssetLibrary();
   private world: WorldBuilder;
   private player: PlayerController;
@@ -67,6 +71,9 @@ export class LastNightBridgeGame {
   /** Lights and markers that exist only while the current scene plays */
   private sceneProps = new THREE.Group();
   private loading = false;
+  private valveSoundTimer = 0;
+  private stepCount = 0;
+  private sparkTimer = 0;
   private releasedAt = -Infinity;
   private quickCatches = 0;
 
@@ -99,7 +106,6 @@ export class LastNightBridgeGame {
   private heartbeatPulse = 0;
   private focusItem: Interactable | null = null;
   private holdProgress = 0;
-  private ambientScareTimer = 11;
   private dreadBlackoutTimer = 22;
   private flashBuzzCooldown = 0;
 
@@ -161,6 +167,7 @@ export class LastNightBridgeGame {
     this.world = new WorldBuilder(this.scene, this.assets);
     this.player = new PlayerController(this.camera, this.assets, this.state);
     this.entity = new UnknownEntity(this.scene, this.assets, this.state, this.audio);
+    this.audio.setOcclusion((from, to) => this.world.soundBlocked(from, to));
 
     this.ui = new HorrorUI(this.container, this.state, {
       onNewGame: () => {
@@ -213,7 +220,7 @@ export class LastNightBridgeGame {
 
     this.entity.onLockerCheck((kind, locker) => {
       const inside = this.player.hiddenLocker?.id === locker.id;
-      this.audio.play3D(kind === 'open' ? 'locker' : 'locked', locker.exitPos, this.player.pos, 22, 0.95);
+      this.audio.play3D(kind === 'open' ? 'locker' : 'locker_rattle', locker.exitPos, this.player.pos, 22, 0.95);
       if (inside && kind === 'rattle') {
         this.ui.say('……문고리가 흔들렸다. 전에 여기 숨었던 걸 기억하고 있다.', 4.2, true);
       }
@@ -299,6 +306,7 @@ export class LastNightBridgeGame {
         if (e.repeat || (!notebookOpen && (!this.player.control || this.ui.modalOpen))) return;
         if (!notebookOpen) this.crouchBeforeModal = this.player.crouching;
         const opened = this.ui.toggleNotebook();
+        this.audio.play('notebook', 0.7, 1, true);
         if (opened) {
           this.player.control = false;
           this.releasePointerLock();
@@ -327,7 +335,7 @@ export class LastNightBridgeGame {
       // Flashlight toggle
       if (e.code === 'KeyF' && !this.player.hiddenLocker) {
         this.player.flashOn = !this.player.flashOn;
-        this.audio.play('key', 0.45, 1.15, true);
+        this.audio.play('click', 0.7, 1, true);
       }
 
       // Exit locker with E
@@ -335,6 +343,7 @@ export class LastNightBridgeGame {
         this.player.exitLocker();
         this.ui.setLockerView(false);
         this.audio.play('locker', 0.65);
+        this.audio.play('cloth', 0.5);
         return;
       }
 
@@ -387,6 +396,7 @@ export class LastNightBridgeGame {
   private setPaused(p: boolean): void {
     if (p === this.paused) return;
     this.paused = p;
+    this.audio.setPaused(p);
     if (p) {
       this.controlBeforePause = this.player.control;
       this.crouchBeforeModal = this.player.crouching;
@@ -546,8 +556,10 @@ export class LastNightBridgeGame {
     this.ui.setFade(1);
     this.world.clear();
     this.interactables = [];
+    this.audio.setPaused(false);
+    this.soundscape.leave();
     this.audio.stopAllLoops();
-    this.audio.setLoop('title_music', 0.35);
+    this.audio.setLoop('title_music', 0.24);
 
     this.chapterHooks = await buildChapter1(this.world, this.assets, this.state.data.code, 1);
     if (token !== this.runToken) return;
@@ -597,6 +609,8 @@ export class LastNightBridgeGame {
     this.ui.setLockerView(false);
     this.ui.setChapterHeader(ch, ch === 5 ? 'reality' : 'dream');
     this.ui.setFade(1);
+    this.audio.setPaused(false);
+    this.soundscape.leave();
     this.audio.stopAllLoops();
     this.audio.setEarStolen(this.state.hasLost('ear'));
 
@@ -654,6 +668,7 @@ export class LastNightBridgeGame {
     if (token !== this.runToken) return;
     this.loading = false;
     this.registerChapterInteractables(ch);
+    this.soundscape.enter(this.chapterEmitters(ch));
 
     // Restore unlocked doors & mid-zone progress cleanly on seamless Continue!
     if (resume && Array.isArray(this.state.data.openDoors)) {
@@ -699,7 +714,7 @@ export class LastNightBridgeGame {
           this.player.enterLocker(lk);
           this.entity.noteLockerEntered(lk, this.player, this.world);
           this.ui.setLockerView(true);
-          this.audio.play('locker', 0.7);
+          this.audio.play('locker_shut', 0.7);
           this.ui.say('숨을 죽이자… (E 키로 나오기)', 2.4, true);
         },
       });
@@ -743,7 +758,6 @@ export class LastNightBridgeGame {
       refs.fuseA.visible = !this.flags.fuse_a;
       refs.fuseB.visible = !this.flags.fuse_b;
       refs.setPowered(!!this.flags.power);
-      if (this.flags.power) this.audio.setLoop('hum', 0.3);
       for (let i = 0; i < 3; i++) {
         if (this.flags[`dr_${i}`] && refs.drawers[i]) refs.drawers[i].position.z += 0.65;
       }
@@ -788,9 +802,6 @@ export class LastNightBridgeGame {
     this.camTween = null;
     this.chapterHooks.setRealityMode(false, false);
     this.ui.setChapterHeader(ch, 'dream');
-    this.audio.setLoop('drone', 0.42);
-    this.audio.setLoop('wind', ch === 4 ? 0.52 : 0.22);
-    this.audio.setLoop('rain', ch === 4 ? 0.48 : 0);
 
     await this.player.setHeld(this.state.hasLost('flashlight') ? 'open' : 'flash');
     this.player.flashOn = true;
@@ -841,7 +852,7 @@ export class LastNightBridgeGame {
     this.phase = 'cutscene';
     this.player.control = false;
     this.entity.hide();
-    this.audio.setLoop('chase', 0);
+    this.audio.play('bed', 0.8);
     this.state.data.layer = 'dream';
     this.autoSaveCheckpoint(false);
     await this.tweenCam(
@@ -858,8 +869,6 @@ export class LastNightBridgeGame {
     this.entity.hide();
     this.dreamWatcherShown = false;
     this.chapterHooks!.setRealityMode(false, false);
-    this.audio.setLoop('drone', 0.46);
-    this.audio.setLoop('wind', 0.1);
     this.world.setDoorOpen('ch2_308', true, true);
     await this.player.setHeld(this.state.hasLost('flashlight') ? 'open' : 'flash');
     this.player.flashOn = true;
@@ -888,6 +897,8 @@ export class LastNightBridgeGame {
       'ch2_hall_flooded',
       async () => {
         this.entity.hide();
+        this.audio.play('water_stop', 0.9);
+        this.audio.play('spark', 0.8);
         this.audio.play('light_buzz', 0.48, 0.9, true);
         this.audio.play('whisper', 0.42, 0.84, true);
         this.lightning = 0.55;
@@ -916,7 +927,6 @@ export class LastNightBridgeGame {
     const token = this.beginScene();
     this.phase = 'cutscene';
     this.player.control = false;
-    this.audio.setLoop('chase', 0);
 
     await dreamDeathSeq();
     if (token !== this.runToken) return;
@@ -965,8 +975,7 @@ export class LastNightBridgeGame {
     this.phase = 'cutscene';
     this.player.control = false;
     // Sudden vacuum of silence — infinitely creepier than a loud jumpscare scream!
-    this.audio.setLoop('chase', 0);
-    this.audio.setLoop('drone', 0.08);
+    this.soundscape.hush(4.5);
 
     if (this.player.hiddenLocker) {
       this.player.exitLocker();
@@ -1073,10 +1082,6 @@ export class LastNightBridgeGame {
     this.ui.setChapterHeader(ch, 'reality');
 
     this.entity.hide();
-    this.audio.setLoop('chase', 0);
-    this.audio.setLoop('drone', 0.25);
-    this.audio.setLoop('wind', ch >= 4 ? 0.45 : 0.14);
-    this.audio.setLoop('rain', ch >= 4 ? 0.55 : 0);
 
     // Cleanly reset any residual trauma/shake/sync state before waking up in Bed 308!
     this.world.blackout = false;
@@ -1105,6 +1110,7 @@ export class LastNightBridgeGame {
       if (token !== this.runToken) return;
     }
     this.blinkEffect = 0;
+    this.audio.play('bed', 0.6);
 
     if (ch === 2) {
       this.ui.say(this.shortWakeLine(opts.reason, opts.stolenPart), 4.2);
@@ -1274,7 +1280,7 @@ export class LastNightBridgeGame {
       this.sceneProps.add(sweepLight, sweepTgt);
       this.scene.add(this.sceneProps);
       sweepLight.target = sweepTgt;
-      this.audio.play('ghost_step', 0.75);
+      this.playStepsOutside('ghost_step', 5, 0.62);
       this.ui.say('……누군가 내 손전등을 켜고 복도를 비추고 있다. 내 방 쪽으로.', 3.8, true);
       for (let i = 0; i < 24; i++) {
         sweepTgt.position.x = this.chapterHooks!.standPos.x - 2 + (i / 23) * 4;
@@ -1296,7 +1302,7 @@ export class LastNightBridgeGame {
 
       // Sudden heavy stagger downward as you try to put weight on it
       await this.tweenCam({ eye: 1.05, pitch: -0.35, roll: 0.18 }, 0.45);
-      this.audio.play('ghost_run', 0.8);
+      this.playStepsOutside('ghost_run', 9, 0.27);
       this.ui.say('복도 저편에서 뛰어오는 발소리가… 아까보다 훨씬 빠르다.', 3.4, true);
       await this.wait(3.1);
     } else if (part === 'arm') {
@@ -1311,7 +1317,7 @@ export class LastNightBridgeGame {
       if (token !== this.runToken) return;
 
       await this.tweenCam({ yaw: baseYaw, pitch: -0.1, roll: 0 }, 0.8);
-      this.audio.play('door', 0.65, 0.72);
+      this.audio.play('knob_slow', 0.9);
       this.ui.say('손이 떨려서 문조차 제대로 못 잡겠다. ……문 너머에서 누군가 문고리를 천천히 돌리고 있다.', 3.8, true);
       await this.wait(3.4);
     }
@@ -1403,9 +1409,6 @@ export class LastNightBridgeGame {
   private async startChapter5Climax(token: number): Promise<void> {
     if (!this.chapterHooks) return;
     this.ui.setChapterHeader(5, 'reality');
-    this.audio.setLoop('drone', 0.48);
-    this.audio.setLoop('rain', 0.6);
-    this.audio.setLoop('wind', 0.55);
 
     // Start Chapter 5 dramatically outdoors on the stormy gorge rim looking straight at the Suspension Bridge!
     this.player.place(new THREE.Vector3(29.0, 0, 56.5), 0, -0.02);
@@ -1450,6 +1453,7 @@ export class LastNightBridgeGame {
     await this.entity.setup('man');
     this.entity.showAt(new THREE.Vector3(29, 0, 29.5), 'stand', this.player.pos);
     await this.player.setHeld('knife');
+    this.audio.play('knife', 0.8);
   }
 
   // =========================================================================
@@ -1470,12 +1474,13 @@ export class LastNightBridgeGame {
         heavy: true,
         act: async () => {
           if (this.phase === 'dream') {
-            this.audio.play('locked', 0.7);
+            this.audio.play('locker_rattle', 0.6);
             this.ui.say('잠겨 있다.');
             return;
           }
           this.flags.rope = true;
-          this.audio.play('door', 0.7);
+          this.audio.play('locker', 0.8);
+          this.later(0.6, () => this.audio.play('cloth', 0.8));
           this.ui.say('내 사물함이다. 침대 시트를 찢어 엮은 밧줄과… 빈 칼집. 칼은 어디 갔지?', 4.8);
           this.autoSaveCheckpoint(false);
         },
@@ -1492,7 +1497,7 @@ export class LastNightBridgeGame {
           this.state.addClue('nurse_log');
           this.player.control = false;
           this.releasePointerLock();
-          this.audio.play('pick', 0.75, 1, true);
+          this.audio.play('paper', 0.8, 1, true);
           await this.ui.showNote(
             '간호 일지 — 308호 단독 입원',
             '308호 병실에는 침대가 두 개 놓여 있지만, 실제 입원 환자는 308호 한 명뿐이다.\n\n환자는 밤마다 옆 빈 침대를 바라보며 “그 사람이 다리를 건너지 말라고 했다”고 중얼거린다.\n\n하지만 307호 환자의 차트는 처음부터 존재하지 않았다.'
@@ -1535,8 +1540,7 @@ export class LastNightBridgeGame {
         heavy: true,
         loud: true,
         act: () => {
-          this.audio.play('door', 0.8);
-          this.world.setDoorOpen('front', true);
+          this.openDoor('front', 0.95);
         },
       });
 
@@ -1560,7 +1564,7 @@ export class LastNightBridgeGame {
           this.requestPointerLock();
           if (val === this.state.data.code) {
             this.audio.play('good', 0.85, 1, true);
-            this.world.setDoorOpen('service', true);
+            this.openDoor('service');
             this.autoSaveCheckpoint(false);
             this.ui.say('열렸다. 꿈속 벽에 피로 적혀 있던 숫자가 진짜였다.', 4.0);
           } else if (val) {
@@ -1584,7 +1588,7 @@ export class LastNightBridgeGame {
         when: () => this.phase === 'reality',
         act: async () => {
           this.entity.hide();
-          this.audio.play('door', 0.45, 0.78);
+          this.audio.play('stairs', 0.8);
           await this.travelTo(this.world.at(63, 30), 0, 'inMorgue');
         },
       });
@@ -1609,7 +1613,7 @@ export class LastNightBridgeGame {
             if (!this.flags.ch1HallStalker) {
               this.flags.ch1HallStalker = true;
               this.autoSaveCheckpoint(false);
-              this.audio.play('door', 0.42, 0.78);
+              this.audio.play3D('door_shut', new THREE.Vector3(29, 0, 58), this.player.pos, 45, 1, 0.9);
               this.entity.waypoints = [
                 new THREE.Vector3(29, 0, 62),
                 new THREE.Vector3(29, 0, 82),
@@ -1630,7 +1634,8 @@ export class LastNightBridgeGame {
           }
           hooks.refs.tiedRope.visible = true;
           this.entity.hide();
-          this.audio.play('pick', 0.8);
+          this.audio.play('cloth', 0.9);
+          this.later(0.4, () => this.audio.play('rope_creak', 0.9));
           await this.travelTo(this.world.at(42, 30), 0, 'inDrain');
           this.ui.say('떨어질 때 봤던 그 불빛… 꿈이 아니었으면 절대 몰랐을 길이다.', 4.0);
         },
@@ -1647,7 +1652,8 @@ export class LastNightBridgeGame {
           this.state.addClue('corpse_note');
           this.player.control = false;
           this.releasePointerLock();
-          this.audio.play('pick', 0.8, 1, true);
+          this.audio.play('cloth', 0.8, 1, true);
+          this.audio.play('paper_crumple', 0.7, 1, true);
           await this.ui.showNote(
             '빈 환자복 속 내 필체의 쪽지',
             '나와 같은 노란 환자복. 그런데 가까이서 보니 안이 텅 비어 있다.\n\n주머니에 구겨져 있던 젖은 쪽지에는 틀림없는 내 글씨체로 적혀 있다.\n\n“거울을 보지 마. 저건 괴물이 아니야. 네가 돌아가기 싫어서 버려둔 쪽이야.”'
@@ -1666,6 +1672,7 @@ export class LastNightBridgeGame {
         when: () => this.phase === 'reality',
         act: async () => {
           this.state.data.chapter1Route = '배수로';
+          this.audio.play('ladder', 0.8);
           await this.travelTo(this.world.at(10, 9), -0.75, 'atOffice');
           this.ui.say('다리를 건너지 않고도 건너왔다.', 3.5);
         },
@@ -1684,7 +1691,7 @@ export class LastNightBridgeGame {
           act: () => {
             this.flags[`dr_${i}`] = true;
             this.flags.drCount = (this.flags.drCount || 0) + 1;
-            this.audio.play('door', 0.75, 0.8);
+            this.audio.play('drawer_steel', 0.9);
             const dr = hooks.refs.drawers[i];
             if (dr) dr.position.z += 0.65;
             if (this.flags.drCount === 1) {
@@ -1693,11 +1700,11 @@ export class LastNightBridgeGame {
               this.ui.say(`이름표만 놓여 있다. ‘307호. ${this.state.dateString()} 추락. 시신 미발견.’`, 4.6);
             } else {
               this.flags.morgueKey = true;
-              this.audio.play('pick', 0.65);
-              this.audio.play('scrape', 0.46, 0.85);
+              this.later(1.6, () => this.audio.play('pick_key', 0.9));
               this.entity.baseSpeed = 3.75;
               this.entity.showAt(this.world.at(63, 30), 'chase', this.player.pos);
               this.entity.holdStare(1.8);
+              this.audio.play3D('ghost_drag', this.entity.group.position, this.player.pos, 45, 1);
               this.ui.say('녹슨 철문 열쇠를 찾았다. ……저쪽 복도 끝에서 무언가 천천히 걸어오고 있다.', 4.2, true);
             }
             this.autoSaveCheckpoint(false);
@@ -1714,8 +1721,8 @@ export class LastNightBridgeGame {
         heavy: true,
         act: () => {
           if (this.flags.morgueKey) {
-            this.audio.play('door', 0.8);
-            this.world.setDoorOpen('morgue', true);
+            this.audio.play('unlock', 0.8);
+            this.openDoor('morgue');
           } else {
             this.audio.play('locked', 0.75);
             this.ui.say('잠겨 있다. 시신 보관함 어딘가에 열쇠가 있을 것이다.');
@@ -1732,6 +1739,7 @@ export class LastNightBridgeGame {
         act: async () => {
           this.entity.hide();
           this.state.data.chapter1Route = '지하 영안실';
+          this.audio.play('ladder', 0.8);
           await this.travelTo(this.world.at(18, 9), 0.75, 'atOffice');
           this.ui.say('겨우 빠져나왔다. 저 건물이 관리동이다.', 3.5);
         },
@@ -1745,8 +1753,7 @@ export class LastNightBridgeGame {
         label: '관리동 문 열기',
         when: () => this.phase === 'reality' && !this.world.doors.get('office')?.open,
         act: () => {
-          this.audio.play('door', 0.8);
-          this.world.setDoorOpen('office', true);
+          this.openDoor('office');
         },
       });
 
@@ -1760,7 +1767,7 @@ export class LastNightBridgeGame {
           hooks.refs.fuseA.visible = false;
           this.flags.fuse_a = true;
           this.flags.fuses = Number(!!this.flags.fuse_a) + Number(!!this.flags.fuse_b);
-          this.audio.play('pick', 0.8);
+          this.audio.play('pick_glass', 0.9);
           this.ui.say(`퓨즈를 주웠다. (${this.flags.fuses}/2)`);
           this.autoSaveCheckpoint(false);
         },
@@ -1776,7 +1783,7 @@ export class LastNightBridgeGame {
           hooks.refs.fuseB.visible = false;
           this.flags.fuse_b = true;
           this.flags.fuses = Number(!!this.flags.fuse_a) + Number(!!this.flags.fuse_b);
-          this.audio.play('pick', 0.8);
+          this.audio.play('pick_glass', 0.9);
           this.ui.say(`퓨즈를 주웠다. (${this.flags.fuses}/2)`);
           this.autoSaveCheckpoint(false);
         },
@@ -1791,14 +1798,15 @@ export class LastNightBridgeGame {
         heavy: true,
         act: () => {
           if ((this.flags.fuses || 0) < 2) {
-            this.audio.play('locked', 0.7);
+            this.audio.play('lever', 0.6);
             this.ui.say(`퓨즈가 두 개 비어 있다. (${this.flags.fuses || 0}/2)`);
             return;
           }
           this.flags.power = true;
           hooks.refs.setPowered(true);
+          this.audio.play('lever', 0.8);
+          this.audio.play('spark', 0.6);
           this.audio.play('power', 0.85);
-          this.audio.setLoop('hum', 0.3);
           this.ui.say('불이 들어왔다. ……벽에 붙은 신문 기사가 보인다.', 4.0);
           this.autoSaveCheckpoint(false);
         },
@@ -1821,7 +1829,7 @@ export class LastNightBridgeGame {
           this.autoSaveCheckpoint(firstRead);
           this.player.control = false;
           this.releasePointerLock();
-          this.audio.play('pick', 0.75, 1, true);
+          this.audio.play('paper', 0.8, 1, true);
           await this.ui.showNote(
             '찢겨진 신문 조각 — 다리 추락 사고',
             `${this.state.dateString()} 새벽 03시 07분, 병원 뒤편 흔들다리에서 308호 환자가 추락해 중태에 빠졌다.\n\n밧줄은 안쪽에서 칼로 잘려 있었으며, 구조 당시 의식 불명 상태였던 환자는 이렇게 중얼거렸다.\n\n“아직 깨어나기 싫어요… 꿈에서 다리가 끊어졌어요.”`
@@ -1852,6 +1860,7 @@ export class LastNightBridgeGame {
         label: '침대에 누워 눈을 감기',
         when: () => this.phase === 'reality' && !!this.flags.readNews,
         act: async () => {
+          this.audio.play('bed', 0.8);
           this.ui.say('눈꺼풀이 무겁다. ……동관 복도 너머에서 물소리가 들려온다.', 3.2);
           await this.leaveTo(2, 1.6);
         },
@@ -1875,8 +1884,7 @@ export class LastNightBridgeGame {
           heavy: true,
           loud: true,
           act: () => {
-            this.audio.play('door', 0.8);
-            this.world.setDoorOpen(id, true);
+            this.openDoor(id);
           },
         });
       }
@@ -1888,6 +1896,7 @@ export class LastNightBridgeGame {
         label: '물에 잠긴 복도 살펴보기',
         when: () => this.phase === 'reality' && !this.flags.valveShut,
         act: () => {
+          this.audio.play('spark', 0.8);
           this.ui.say('물에 전기가 흐른다. 붉은 불 아래 벽에 밸브가 있다. ……꿈에서 다리를 건넜을 때처럼, 꿈에서라면.', 5.2);
         },
       });
@@ -1941,10 +1950,10 @@ export class LastNightBridgeGame {
           act: () => {
             this.flags[`br_${idx}`] = true;
             this.flags.brCount = (this.flags.brCount || 0) + 1;
-            this.audio.play('power', 0.85, 0.9);
+            this.audio.play('breaker', 0.95);
             this.player.emitNoise(0.95, bp);
             if (this.flags.brCount >= 3) {
-              this.world.setDoorOpen('ch2_exit', true);
+              this.openDoor('ch2_exit', 1, 90, 1.6);
               this.ui.say('마지막 차단기다. 북쪽 끝에서 무거운 철문이 열리는 소리가 났다.', 4.4);
             } else {
               this.ui.say(`차단기를 내렸다. (${this.flags.brCount}/3) 큰 소리가 울려 퍼졌다… 발소리가 이쪽으로 온다!`, 3.8);
@@ -1970,7 +1979,7 @@ export class LastNightBridgeGame {
           this.state.addClue('echo_memo');
           this.player.control = false;
           this.releasePointerLock();
-          this.audio.play('pick', 0.75, 1, true);
+          this.audio.play('paper', 0.8, 1, true);
           await this.ui.showNote(
             '304호 거울 앞 메모',
             '“큰 소리가 나면 그쪽으로 간다. 그래서 나는 스위치를 내리고, 곧장 반대편으로 뛰었다.\n\n같은 사물함에 두 번 숨었더니 문고리를 흔들고 갔다. 세 번째는 하지 마라.\n\n어떻게 내가 숨을 곳을 아는 걸까. 꼭 내 버릇을 아는 사람 같다.”'
@@ -1991,7 +2000,7 @@ export class LastNightBridgeGame {
           this.state.addClue('mirror_chart');
           this.player.control = false;
           this.releasePointerLock();
-          this.audio.play('pick', 0.75, 1, true);
+          this.audio.play('paper', 0.8, 1, true);
           await this.ui.showNote(
             '의무 기록 — 308호',
             '308호 환자. 다리에서 추락한 뒤 의식 없음.\n\n오른쪽 눈의 빛 반응이 돌아왔다. 감각이 하나씩 되살아나고 있다.\n\n밤마다 침대에서 손을 움직인다. 무언가를 돌려 잠그는 동작이다.',
@@ -2011,7 +2020,7 @@ export class LastNightBridgeGame {
         label: '지하 영안실 계단으로 내려가기',
         when: () => this.phase === 'reality' && (this.flags.brCount || 0) >= 3,
         act: async () => {
-          this.audio.play('door', 0.8);
+          this.audio.play('stairs', 0.9);
           await this.leaveTo(3, 1.3);
         },
       });
@@ -2027,8 +2036,7 @@ export class LastNightBridgeGame {
         when: () => !this.world.doors.get('ch3_308')?.open,
         heavy: true,
         act: () => {
-          this.audio.play('door', 0.8);
-          this.world.setDoorOpen('ch3_308', true);
+          this.openDoor('ch3_308');
         },
       });
 
@@ -2045,7 +2053,7 @@ export class LastNightBridgeGame {
           act: async () => {
             this.flags[`sp_${i}`] = true;
             this.flags.spCount = (this.flags.spCount || 0) + 1;
-            this.audio.play('metal', 0.9, 0.85);
+            this.audio.play('drawer_steel', 0.95);
             const drawerPos = new THREE.Vector3(7.6, 0, 24 + i * 6.0);
             this.player.emitNoise(1.0, drawerPos);
             if (this.entity.group.visible) {
@@ -2085,7 +2093,7 @@ export class LastNightBridgeGame {
           this.requestPointerLock();
           if (val === '0307') {
             this.audio.play('good', 0.85, 1, true);
-            this.world.setDoorOpen('ch3_vault', true);
+            this.openDoor('ch3_vault');
             this.ui.say('철문이 열렸다. 차가운 냉기가 쏟아진다.', 3.6);
             this.autoSaveCheckpoint(false);
           } else if (val) {
@@ -2105,11 +2113,11 @@ export class LastNightBridgeGame {
         act: async () => {
           this.flags.gotCourtyardKey = true;
           hooks.refs.keyProp.visible = false;
-          this.world.setDoorOpen('ch3_exit', true);
+          this.openDoor('ch3_exit', 1, 60);
           this.state.addClue('vault_truth');
           this.state.addClue('morgue_evidence');
           this.autoSaveCheckpoint(true);
-          this.audio.play('pick', 0.85, 1, true);
+          this.audio.play('pick_key', 0.9, 1, true);
           this.player.control = false;
           this.releasePointerLock();
           await this.ui.showNote(
@@ -2130,7 +2138,8 @@ export class LastNightBridgeGame {
         label: '비상구 계단을 올라 정원으로 나가기',
         when: () => this.phase === 'reality' && !!this.flags.gotCourtyardKey,
         act: async () => {
-          this.audio.play('thunder', 0.8);
+          this.audio.play('stairs', 0.9);
+          this.audio.play('thunder', 0.6);
           await this.leaveTo(4, 1.3);
         },
       });
@@ -2153,8 +2162,7 @@ export class LastNightBridgeGame {
           heavy: true,
           loud: true,
           act: () => {
-            this.audio.play('door', 0.8);
-            this.world.setDoorOpen(id, true);
+            this.openDoor(id);
           },
         });
       }
@@ -2171,8 +2179,9 @@ export class LastNightBridgeGame {
         mesh.visible = false;
         this.state.addClue(clueId);
         const complete = this.flags.relCount >= 3;
-        if (complete) this.world.setDoorOpen('ch4_bridge_gate', true);
+        if (complete) this.openDoor('ch4_bridge_gate', 1, 90);
         this.autoSaveCheckpoint(true);
+        this.audio.play(idx === 2 ? 'paper' : idx === 3 ? 'pick_glass' : 'cloth', 0.8, 1, true);
         this.audio.play('memory', 0.85, 1, true);
         this.player.control = false;
         this.releasePointerLock();
@@ -2294,8 +2303,7 @@ export class LastNightBridgeGame {
           label: lbl,
           when: () => !this.world.doors.get(id)?.open,
           act: () => {
-            this.audio.play('door', 0.8);
-            this.world.setDoorOpen(id, true);
+            this.openDoor(id);
           },
         });
       }
@@ -2318,7 +2326,8 @@ export class LastNightBridgeGame {
             this.flags[`lan_${idx}`] = true;
             hooks.refs.lightLantern(idx);
             const litCount = hooks.refs.lit.filter(Boolean).length;
-            this.audio.play('memory', 0.9, 1.05, true);
+            this.audio.play('ignite', 0.95);
+            this.audio.play('memory', 0.7, 1.05, true);
             this.player.emitNoise(0.95, lp);
             if (hooks.refs.allLit()) {
               await this.setupBridgeEncounter();
@@ -2373,6 +2382,7 @@ export class LastNightBridgeGame {
 
     if (ending === 'loop') {
       // Dark Loop Ending!
+      this.audio.play('knife', 0.9, 1, true);
       this.audio.play('rope_snap', 0.95, 1, true);
       this.audio.play('crack', 0.9, 0.9, true);
       this.chapterHooks?.collapseBridge?.();
@@ -2394,6 +2404,7 @@ export class LastNightBridgeGame {
     }
 
     // Truth / Identity Surrender Choice — Includes Live Camera-Swap Climax when 4+ parts eroded!
+    this.audio.play('knife_drop', 0.95, 1, true);
     this.audio.play('memory', 0.9, 0.95, true);
     await this.player.setHeld('open');
 
@@ -2473,8 +2484,7 @@ export class LastNightBridgeGame {
           this.flags.ch1Chase = true;
           this.entity.baseSpeed = 1.6;
           this.entity.showAt(new THREE.Vector3(29, 0, 91), 'chase', this.player.pos);
-          this.audio.play('door', 0.48, 0.76);
-          this.audio.setLoop('chase', 0.42);
+          this.audio.play3D('door', this.world.at(14, 43), this.player.pos, 45, 1, 0.7);
           this.ui.say('……뒤에서, 308호 문이 천천히 열렸다.', 3.4);
         }
         if (this.flags.ch1Chase) {
@@ -2488,6 +2498,7 @@ export class LastNightBridgeGame {
           }
           if (cz <= 15) {
             void this.triggerRealityPatchHazard('ch1_bridge_cut', async () => {
+              this.audio.play('plank_creak', 1, 0.8, true);
               this.audio.play('crack', 0.95, 1, true);
               this.player.shake = 0.06;
               await this.wait(0.5);
@@ -2517,7 +2528,7 @@ export class LastNightBridgeGame {
           this.flags.morgueStalk = true;
           this.entity.baseSpeed = 2.45;
           this.entity.showAt(this.world.at(63, 29), 'stalk', this.player.pos);
-          this.audio.play('scrape', 0.85);
+          this.audio.play3D('ghost_drag', this.entity.group.position, this.player.pos, 40, 1);
           this.ui.say('뒤에 누가 있다. ……쳐다보고 있으면, 움직이지 않는다.', 4.6, true);
         }
         if (this.flags.morgueStalk && cx === 63 && cz <= 13 && this.entity.group.visible) {
@@ -2534,7 +2545,7 @@ export class LastNightBridgeGame {
           this.dreamWatcherShown = true;
           this.entity.baseSpeed = 2.0;
           this.entity.showAt(new THREE.Vector3(26, 0, 21.5), 'stalk', this.player.pos);
-          this.audio.play('scrape', 0.6, 0.85);
+          this.audio.play3D('ghost_drag', this.entity.group.position, this.player.pos, 60, 1, 0.9);
           this.ui.say('복도 끝에 누가 서 있다. ……쳐다보고 있으면, 움직이지 않는다.', 4.4, true);
         }
       }
@@ -2547,8 +2558,8 @@ export class LastNightBridgeGame {
         void this.triggerRealityPatchHazard(
           'ch3_elevator_wrecked',
           async () => {
-            this.audio.play('metal', 0.5, 0.72, true);
-            this.audio.play('rope_snap', 0.48, 0.85, true);
+            this.audio.play('metal_groan', 0.9, 1, true);
+            this.audio.play('cable_snap', 0.9, 1, true);
             this.player.shake = 0.028;
             this.ui.say('승강기 케이블이 뚝 끊어졌다…… 어둠 속에서 손전등이 스르르 빠져나갔다.', 4.0);
             await this.wait(2.6);
@@ -2569,8 +2580,8 @@ export class LastNightBridgeGame {
         void this.triggerRealityPatchHazard(
           'ch4_gate_sealed',
           async () => {
-            this.audio.play('metal', 0.5, 0.68, true);
-            this.audio.play('thunder', 0.52, 0.85, true);
+            this.audio.play('gate_fall', 0.95, 1, true);
+            this.audio.play('thunder', 0.4, 0.85, true);
             this.lightning = 0.5;
             this.player.shake = 0.026;
             this.ui.say('철문이 천천히 닫히며 무너진다…… 순간, 세상의 모든 빗소리가 뚝 끊겼다.', 4.0);
@@ -2587,17 +2598,122 @@ export class LastNightBridgeGame {
       this.ui.say('내 걸음걸이로 서 있다. 칼은 아직 내 손에 있다. ……내려놓을 수도, 옆의 밧줄을 자를 수도 있다.', 5.6);
     }
 
-    // Subtle psychological dread cues during exploration (ZERO jumpscare bangs or sudden blackouts!)
-    if (this.phase === 'reality' && this.player.control) {
-      this.ambientScareTimer -= dt;
-      if (this.ambientScareTimer <= 0) {
-        this.ambientScareTimer = 14 + Math.random() * 14;
-        const sounds = ['whisper', 'creak', 'knock', 'w_back', 'w_dont', 'blood_drip'];
-        const pick = sounds[Math.floor(Math.random() * sounds.length)];
-        const sidePan = (Math.random() > 0.5 ? 1 : -1) * (0.62 + Math.random() * 0.35);
-        this.audio.play(pick, 0.28, 0.84 + Math.random() * 0.16, false, sidePan);
+    // Water in the hall is live: it spits somewhere along its length.
+    if (ch === 2 && this.chapterHooks?.refs.isFloodActive()) {
+      this.sparkTimer -= dt;
+      if (this.sparkTimer <= 0) {
+        this.sparkTimer = 0.9 + Math.random() * 3.2;
+        const at = new THREE.Vector3(24 + Math.random() * 4, 0, 24 + Math.random() * 18);
+        this.audio.play3D('spark', at, this.player.pos, 26, 0.8, 0.85 + Math.random() * 0.3);
       }
     }
+  }
+
+  /** Swings a door open where it stands, iron or wood. A far one can be heard a moment later. */
+  private openDoor(id: string, volume = 0.85, range = 26, delay = 0): void {
+    const door = this.world.doors.get(id);
+    if (!door) return;
+    const [x, z] = door.cell;
+    this.world.setDoorOpen(id, true);
+    const sound = IRON_DOORS.has(id) ? 'door_iron' : 'door';
+    this.later(delay, () => this.audio.play3D(sound, this.world.at(x, z), this.player.pos, range, volume));
+  }
+
+  /** Someone coming down the corridor toward your room, heard from the bed. */
+  private playStepsOutside(step: string, count: number, gap: number): void {
+    const { standPos } = this.chapterHooks!;
+    for (let i = 0; i < count; i++) {
+      this.later(i * gap, () => {
+        const z = standPos.z - 14 + (i / count) * 7;
+        this.audio.play3D(step, new THREE.Vector3(standPos.x, 0, z), this.player.pos, 24, 1);
+      });
+    }
+  }
+
+  /** What makes a steady sound in this area, and where it stands. */
+  private chapterEmitters(ch: ChapterId): Emitter[] {
+    const at = (x: number, z: number) => new THREE.Vector3(x, 0, z);
+    const { refs } = this.chapterHooks!;
+    const dream = () => this.layer() === 'dream';
+    const list: Emitter[] = [
+      {
+        loop: 'ghost_breathing',
+        pos: this.entity.group.position,
+        volume: 1,
+        range: 9,
+        when: () => this.entity.group.visible && this.entity.mode !== 'stand',
+      },
+    ];
+    // Every tube lamp hums, and the ones about to fail hum louder.
+    for (const l of this.world.lights) {
+      if (!l.glowMesh) continue;
+      list.push({
+        loop: 'lamp_hum',
+        pos: l.light.position,
+        volume: 0.2 + l.flicker * 0.35,
+        range: 7,
+        when: () => l.when() && !this.world.blackout,
+      });
+    }
+    if (ch === 1) {
+      list.push(
+        { loop: 'drip', pos: at(85, 52), volume: 1, range: 18 },
+        { loop: 'drip', pos: at(97, 26), volume: 1, range: 18 },
+        { loop: 'compressor', pos: at(121.6, 48), volume: 0.7, range: 18 },
+        { loop: 'compressor', pos: at(33.6, 4.3), volume: 0.45, range: 12, when: () => refs.isPowered() },
+        { loop: 'fire', pos: at(28, 40.9), volume: 0.8, range: 9, when: dream },
+        { loop: 'fire', pos: at(30.1, 23.1), volume: 0.8, range: 9, when: dream }
+      );
+    } else if (ch === 2) {
+      const running = () => dream() && !this.flags.valveShut;
+      list.push(
+        { loop: 'water_rush', pos: at(23, 31.5), volume: 0.4, range: 34, when: running },
+        { loop: 'water_lap', pos: at(26, 40), volume: 0.8, range: 18, when: () => refs.isFloodActive() },
+        { loop: 'water_lap', pos: at(26, 25), volume: 0.8, range: 18, when: () => refs.isFloodActive() },
+        { loop: 'drip', pos: at(4, 24), volume: 1, range: 13 },
+        { loop: 'drip', pos: at(26, 33), volume: 1, range: 15, when: () => !!this.flags.valveShut }
+      );
+    } else if (ch === 3) {
+      list.push(
+        { loop: 'compressor', pos: at(7, 30), volume: 0.8, range: 18 },
+        { loop: 'compressor', pos: at(41, 28), volume: 0.7, range: 16 },
+        { loop: 'compressor', pos: at(25, 38), volume: 0.5, range: 12, when: dream },
+        { loop: 'drip', pos: at(24, 17), volume: 1, range: 14 }
+      );
+    } else if (ch === 4) {
+      list.push(
+        { loop: 'drip', pos: at(56, 37), volume: 1, range: 12 },
+        { loop: 'drip', pos: at(14, 9), volume: 1, range: 12 }
+      );
+    } else {
+      for (const [i, [x, z]] of [[8.5, 49], [48.5, 49], [29, 41.2]].entries()) {
+        list.push({ loop: 'fire', pos: at(x, z), volume: 0.9, range: 12, when: () => refs.lit[i] });
+      }
+    }
+    return list;
+  }
+
+  /** Tells the soundscape where you are and what is after you. */
+  private updateSoundscape(dt: number): void {
+    if (this.loading || this.phase === 'title') return;
+    if (this.phase === 'ending') {
+      // The story is over: the place fades out behind the last words.
+      this.soundscape.leave();
+      this.soundscape.hush(1);
+    }
+    const present = this.entity.group.visible && this.entity.mode !== 'stand';
+    this.soundscape.update(dt, {
+      chapter: this.state.data.chapter,
+      dream: this.layer() === 'dream',
+      kind: this.world.kindAt(this.player.pos),
+      pos: this.player.pos,
+      raining: this.world.rainEnabled,
+      hidden: !!this.player.hiddenLocker,
+      active: this.phase !== 'cutscene',
+      entity: present ? { mode: this.entity.mode, dist: this.entity.distTo(this.player.pos) } : null,
+      stamina: this.player.stamina,
+      sprinting: this.player.sprinting,
+    });
   }
 
   /** The entity opens unlocked doors in its way instead of walking through them. */
@@ -2607,8 +2723,7 @@ export class LastNightBridgeGame {
       if (door.open || door.locked) continue;
       const [x, z] = door.cell;
       if (this.entity.distTo(this.world.at(x, z)) > 1.5) continue;
-      this.world.setDoorOpen(id, true);
-      this.audio.play3D('door', this.world.at(x, z), this.player.pos, 24, 0.7);
+      this.openDoor(id, 0.9);
     }
   }
 
@@ -2629,16 +2744,15 @@ export class LastNightBridgeGame {
 
   private handlePlayerStep(loud: boolean): void {
     const k = this.world.kindAt(this.player.pos);
-    const snd =
-      k === ','
-        ? 'step_out'
-        : k === 's' || k === 'w'
-        ? 'step_wet'
-        : k === 'b'
-        ? 'step_wood'
-        : 'step';
-    const pitch = 0.88 + Math.random() * 0.24;
-    this.audio.play(snd, loud ? 0.8 : 0.48, pitch);
+    const floor = k === ',' ? 'step_out' : k === 's' || k === 'w' ? 'step_wet' : k === 'b' ? 'step_wood' : 'step';
+    const running = this.player.sprinting;
+    const snd = running ? `${floor}_run` : floor;
+    const pitch = 0.92 + Math.random() * 0.16;
+    this.audio.play(snd, this.player.crouching ? 0.28 : running ? 1.05 : loud ? 0.9 : 0.75, pitch);
+    this.stepCount++;
+    // The bridge gives under you, and a missing leg drags.
+    if (k === 'b' && this.stepCount % 3 === 0) this.audio.play('plank_creak', 0.5, pitch);
+    if (this.state.hasLost('leg') && this.stepCount % 2 === 0) this.audio.play('ghost_drag', 0.4, 1.2);
 
     // HIJACKED EAR ACOUSTIC ECHO: Your exact step echoes back through the Entity's stolen ear!
     if (this.state.hasLost('ear') && this.entity.group.visible) {
@@ -2798,6 +2912,7 @@ export class LastNightBridgeGame {
         this.entity.group.visible ? this.entity.group.position : null
       );
       this.chapterHooks?.tick?.(dt, this.elapsed);
+      this.updateSoundscape(dt);
       this.audio.update(dt);
       this.ui.update(dt);
 
@@ -2917,7 +3032,7 @@ export class LastNightBridgeGame {
           this.lockerPantTimer -= dt;
           if (this.lockerPantTimer <= 0) {
             this.lockerPantTimer = 2.2;
-            this.audio.play('panting', 0.45 + (1 - d / 4.2) * 0.4, 0.95, true);
+            this.audio.play('breath', 0.4 + (1 - d / 4.2) * 0.4, 0.95, true);
           }
         }
       }
@@ -3024,6 +3139,13 @@ export class LastNightBridgeGame {
     if (needsHold) {
       if (pressing && !this.holdNeedsRelease) {
         this.holdProgress += dt / (best.holdSec ?? 1.45);
+        if (best.id === 'ch2_valve') {
+          this.valveSoundTimer -= dt;
+          if (this.valveSoundTimer <= 0) {
+            this.valveSoundTimer = 0.85;
+            this.audio.play3D('valve_turn', best.pos, this.player.pos, 12, 0.9);
+          }
+        }
         if (this.holdProgress >= 1) {
           this.holdProgress = 0;
           this.keptProgress.delete(best.id);
@@ -3111,7 +3233,6 @@ export class LastNightBridgeGame {
     if (this.entity.group.visible && this.entity.mode !== 'stand') {
       const dist = this.entity.distTo(this.player.pos);
       targetFear = THREE.MathUtils.clamp(1 - dist / 16.5, 0, 1);
-      this.audio.setLoop('chase', this.entity.mode === 'chase' ? 0.45 : targetFear * 0.32);
       // Smooth cold presence gently dims the flashlight without flashing blind
       if (!this.world.blackout && dist < 10.0) {
         const proximity = 1 - dist / 10.0;
@@ -3121,7 +3242,6 @@ export class LastNightBridgeGame {
         this.player.flashFlicker = 1.0;
       }
     } else {
-      this.audio.setLoop('chase', 0);
       if (!this.world.blackout) this.player.flashFlicker = 1.0;
     }
     this.fear += (targetFear - this.fear) * Math.min(1, dt * 4);

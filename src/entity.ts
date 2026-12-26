@@ -21,6 +21,7 @@ export interface GridNav {
   findPath(from: THREE.Vector3, to: THREE.Vector3): THREE.Vector3[];
   isLineOfSightClear(from: THREE.Vector3, to: THREE.Vector3): boolean;
   isWalkLineClear?(from: THREE.Vector3, to: THREE.Vector3): boolean;
+  kindAt?(pos: THREE.Vector3): string;
 }
 
 const VISION_COS_HALF_ANGLE = Math.cos(Math.PI / 3); // ±60° forward cone
@@ -702,7 +703,6 @@ export class UnknownEntity {
             if (lc.timer <= 0) {
               const checkedLocker = lc.locker;
               this.lockerCheck = null;
-              this.audio.play3D('locker', checkedLocker.pos, player.pos, 20, 0.9);
               this.onLockerCheckCb?.('open', checkedLocker);
               if (player.hiddenLocker?.id === checkedLocker.id) {
                 this.triggerCatchNow();
@@ -747,7 +747,6 @@ export class UnknownEntity {
               const liveCount = this.lockerMemory.get(checkedLocker.id)?.count ?? (lc.kind === 'open' ? 3 : 2);
               const kind: LockerCheckKind = liveCount >= 3 ? 'open' : 'rattle';
               this.lockerCheck = null;
-              this.audio.play3D('locker', checkedLocker.pos, player.pos, 18, kind === 'open' ? 0.9 : 0.7);
               this.onLockerCheckCb?.(kind, checkedLocker);
               if (kind === 'open' && player.hiddenLocker?.id === checkedLocker.id) {
                 this.triggerCatchNow();
@@ -1020,14 +1019,19 @@ export class UnknownEntity {
       this.walkPhase += this.currentSpeed * dt * strideRate;
       // Trigger footstep SFX on the EXACT frame each foot plants on the ground!
       if (Math.floor(this.walkPhase / Math.PI) !== Math.floor(prevPhase / Math.PI)) {
-        const snd = humanized
-          ? 'step'
-          : this.mode === 'stalk'
-          ? 'scrape'
-          : this.mode === 'chase'
-          ? 'ghost_run'
-          : 'ghost_step';
-        this.audio.play3D(snd, this.group.position, player.pos, 22, 0.7, 0.92 + Math.random() * 0.16);
+        const chasing = this.mode === 'chase';
+        const snd =
+          this.mode === 'stalk'
+            ? 'ghost_drag'
+            : humanized // it walks with your own feet now
+            ? chasing ? 'step_run' : 'step'
+            : chasing ? 'ghost_run' : 'ghost_step';
+        const at = this.group.position;
+        const pitch = 0.92 + Math.random() * 0.16;
+        this.audio.play3D(snd, at, player.pos, 24, chasing ? 1.15 : 1.05, pitch);
+        const floor = nav.kindAt?.(at);
+        if (floor === 's' || floor === 'w') this.audio.play3D('step_wet', at, player.pos, 20, 0.45, pitch);
+        else if (floor === 'b') this.audio.play3D('plank_creak', at, player.pos, 24, 0.5, pitch);
       }
     }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOP_PAD, SOUND_LOOPS, SOUND_TAKES } from './soundBank';
 
 interface LoopEntry {
   source: AudioBufferSourceNode | null;
@@ -8,17 +9,64 @@ interface LoopEntry {
   bypassMuffle: boolean;
 }
 
+/** Loops that play in your ears rather than at a place. The ones without a recording are the older .wav files. */
 const LOOP_FILES: Array<{ name: string; bypassMuffle: boolean }> = [
   { name: 'drone', bypassMuffle: false },
   { name: 'chase', bypassMuffle: false },
-  { name: 'wind', bypassMuffle: false },
-  { name: 'drip', bypassMuffle: false },
-  { name: 'hum', bypassMuffle: false },
-  { name: 'rain', bypassMuffle: false },
+  { name: 'chase_drums', bypassMuffle: true },
   { name: 'tension', bypassMuffle: false },
+  { name: 'bed_ward', bypassMuffle: false },
+  { name: 'bed_morgue', bypassMuffle: false },
+  { name: 'bed_drain', bypassMuffle: false },
+  { name: 'wind', bypassMuffle: false },
+  { name: 'rain', bypassMuffle: false },
+  { name: 'rain_roof', bypassMuffle: false },
   { name: 'title_music', bypassMuffle: false },
   { name: 'tinnitus', bypassMuffle: true },
 ];
+
+/** Older .wav one-shots still in use, fetched ahead so their first play is not late. */
+const PRELOAD_WAVS = [
+  'heart', 'gasp', 'riser', 'memory', 'ghost_breath', 'eyes_open', 'good', 'bad', 'key', 'power', 'light_buzz',
+  'rope_snap', 'crack', 'fall', 'thunder', 'w_back', 'w_dont', 'cry_arm', 'cry_ear', 'cry_eye', 'cry_leg',
+];
+
+/** Something that makes a steady sound where it stands. */
+export interface Emitter {
+  loop: string;
+  /** Read every frame, so it can follow something that moves */
+  pos: THREE.Vector3;
+  volume: number;
+  range: number;
+  when?: () => boolean;
+}
+
+interface LiveEmitter {
+  def: Emitter;
+  gain: GainNode;
+  muffle: BiquadFilterNode;
+  place: Placement;
+  source: AudioBufferSourceNode;
+}
+
+/**
+ * HRTF gives direction on headphones, but low sounds such as footsteps come out nearly equal in both speakers,
+ * so a plain left-right balance is added on top.
+ */
+interface Placement {
+  panner: PannerNode;
+  balance: StereoPannerNode;
+}
+
+/** How much a place rings. */
+export type Room = 'hall' | 'tiled' | 'tunnel' | 'open';
+const ROOM_ECHO: Record<Room, number> = { hall: 0.34, tiled: 0.58, tunnel: 0.8, open: 0.07 };
+
+/** Which file holds this sound; recorded sounds have several takes. */
+export function soundFile(name: string, take = 1): string {
+  if (SOUND_TAKES[name]) return `${name}_${take}.mp3`;
+  return SOUND_LOOPS[name] ? `${name}.mp3` : `${name}.wav`;
+}
 
 export class HorrorAudio {
   private ctx: AudioContext | null = null;
@@ -53,6 +101,15 @@ export class HorrorAudio {
   private listenerPos = new THREE.Vector3();
   private listenerYaw = 0;
   private initialized = false;
+  private paused = false;
+  private lastTake = new Map<string, number>();
+  private emitters: Emitter[] = [];
+  private live = new Map<Emitter, LiveEmitter>();
+  private emitterTimer = 0;
+  private enclosed = false;
+  private room: Room = 'hall';
+  /** 0 with nothing in between, 1 behind thick walls */
+  private occlusion: (from: THREE.Vector3, to: THREE.Vector3) => number = () => 0;
 
   public unlock(): void {
     if (!this.ctx) {
@@ -71,7 +128,7 @@ export class HorrorAudio {
       this.compressor.connect(this.ctx.destination);
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.masterVolume * 0.65;
+      this.masterGain.gain.value = this.masterVolume;
       this.masterGain.connect(this.compressor);
 
       // Muffle filter for Ear-loss penalty (drops world sounds to underwater 260Hz!)
@@ -92,7 +149,7 @@ export class HorrorAudio {
       reverbFilter.type = 'lowpass';
       reverbFilter.frequency.value = 2100; // dark brooding reverb tail, never harsh metallic hiss
       this.reverbSend = this.ctx.createGain();
-      this.reverbSend.gain.value = 0.42;
+      this.reverbSend.gain.value = ROOM_ECHO[this.room];
       this.worldBus.connect(this.reverbSend);
       this.reverbSend.connect(this.convolver);
       this.convolver.connect(reverbFilter);
@@ -113,6 +170,7 @@ export class HorrorAudio {
       this.initProceduralSoundscape();
       this.initialized = true;
       void this.startLoops();
+      void this.preloadShots();
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -153,7 +211,7 @@ export class HorrorAudio {
 
     // 1) Deep brooding binaural sub-drone
     this.subGain = this.ctx.createGain();
-    this.subGain.gain.value = 0.08;
+    this.subGain.gain.value = 0.04;
     const subLp = this.ctx.createBiquadFilter();
     subLp.type = 'lowpass';
     subLp.frequency.value = 110;
@@ -252,7 +310,8 @@ export class HorrorAudio {
   public setMasterVolume(v: number): void {
     this.masterVolume = Math.max(0, Math.min(1, v));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.masterVolume * 0.65, this.ctx.currentTime, 0.05);
+      const level = this.masterVolume * (this.paused ? 0.35 : 1);
+      this.masterGain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -283,15 +342,40 @@ export class HorrorAudio {
     this.applyEarFilter();
   }
 
+  /** Behind a locker door: the world is dulled, your own body is not. */
+  public setEnclosed(enclosed: boolean): void {
+    this.enclosed = enclosed;
+  }
+
+  public setRoom(room: Room): void {
+    if (room === this.room) return;
+    this.room = room;
+    if (this.reverbSend && this.ctx) {
+      this.reverbSend.gain.setTargetAtTime(ROOM_ECHO[room], this.ctx.currentTime, 0.4);
+    }
+  }
+
+  public setOcclusion(test: (from: THREE.Vector3, to: THREE.Vector3) => number): void {
+    this.occlusion = test;
+  }
+
+  /** Turns the whole game down behind the pause menu. */
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.setMasterVolume(this.masterVolume);
+  }
+
   private applyEarFilter(): void {
     if (!this.ctx || !this.muffleFilter || !this.worldBus) return;
     const now = this.ctx.currentTime;
     if (!this.earStolen) {
       // Gently darken world highs when Sightjacking with Q even if Ear intact
-      const freq = 22000 - this.syncFocus * 18500;
+      const clear = 22000 - this.syncFocus * 18500;
+      const freq = this.enclosed ? Math.min(clear, 2600) : clear;
       this.muffleFilter.frequency.setTargetAtTime(freq, now, 0.14);
       this.muffleFilter.Q.setTargetAtTime(0.7 + this.syncFocus * 1.1, now, 0.14);
-      this.worldBus.gain.setTargetAtTime(1.0 - this.syncFocus * 0.25, now, 0.14);
+      const inside = this.enclosed ? 0.85 : 1;
+      this.worldBus.gain.setTargetAtTime((1.0 - this.syncFocus * 0.25) * inside, now, 0.14);
     } else {
       const freq = 260 + this.syncFocus * 1050;
       const vol = 0.2 + this.syncFocus * 0.28;
@@ -301,28 +385,65 @@ export class HorrorAudio {
     }
   }
 
-  private async loadBuffer(name: string): Promise<AudioBuffer | null> {
+  private async loadBuffer(file: string): Promise<AudioBuffer | null> {
     if (!this.ctx) return null;
-    if (this.buffers.has(name)) return this.buffers.get(name)!;
-    if (this.loading.has(name)) return this.loading.get(name)!;
+    if (this.buffers.has(file)) return this.buffers.get(file)!;
+    if (this.loading.has(file)) return this.loading.get(file)!;
 
     const p = (async () => {
       try {
-        const res = await fetch(`./assets/audio/${name}.wav`);
+        const res = await fetch(`./assets/audio/${file}`);
         if (!res.ok) return null;
         const arr = await res.arrayBuffer();
         const buf = await this.ctx!.decodeAudioData(arr);
-        this.buffers.set(name, buf);
+        this.buffers.set(file, buf);
         return buf;
       } catch {
         return null;
       } finally {
-        this.loading.delete(name);
+        this.loading.delete(file);
       }
     })();
 
-    this.loading.set(name, p);
+    this.loading.set(file, p);
     return p;
+  }
+
+  /** Fetches the short sounds a few at a time, so the first footstep or door is not heard late. */
+  private async preloadShots(): Promise<void> {
+    const files = PRELOAD_WAVS.map((name) => soundFile(name));
+    for (const [name, takes] of Object.entries(SOUND_TAKES)) {
+      for (let take = 1; take <= takes; take++) files.push(soundFile(name, take));
+    }
+    // Footsteps first: they are heard the moment you can move.
+    files.sort((a, b) => Number(b.startsWith('step')) - Number(a.startsWith('step')));
+    const next = async (): Promise<void> => {
+      for (let file = files.shift(); file; file = files.shift()) await this.loadBuffer(file);
+    };
+    await Promise.all(Array.from({ length: 6 }, next));
+  }
+
+  /** A random take of the sound, never the same one twice in a row. */
+  private pickFile(name: string): string {
+    const takes = SOUND_TAKES[name] ?? 1;
+    if (takes === 1) return soundFile(name);
+    const last = this.lastTake.get(name) ?? 0;
+    let take = 1 + Math.floor(Math.random() * (last ? takes - 1 : takes));
+    if (last && take >= last) take++;
+    this.lastTake.set(name, take);
+    return soundFile(name, take);
+  }
+
+  private loopSource(name: string, buf: AudioBuffer): AudioBufferSourceNode {
+    const src = this.ctx!.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    const seconds = SOUND_LOOPS[name];
+    if (seconds) {
+      src.loopStart = LOOP_PAD;
+      src.loopEnd = LOOP_PAD + seconds;
+    }
+    return src;
   }
 
   private async startLoops(): Promise<void> {
@@ -339,11 +460,9 @@ export class HorrorAudio {
         bypassMuffle: def.bypassMuffle,
       };
       this.loops.set(def.name, entry);
-      void this.loadBuffer(def.name).then((buf) => {
+      void this.loadBuffer(soundFile(def.name)).then((buf) => {
         if (!buf || !this.ctx) return;
-        const src = this.ctx.createBufferSource();
-        src.buffer = buf;
-        src.loop = true;
+        const src = this.loopSource(def.name, buf);
         src.connect(entry.gain);
         src.start(0);
         entry.source = src;
@@ -374,9 +493,11 @@ export class HorrorAudio {
       entry.gain.gain.setTargetAtTime(Math.max(0.0001, entry.current), now, 0.05);
     }
 
+    this.updateEmitters(dt);
+
     // Modulate dark sub-drone & bowed-metal dissonance with fear!
     if (this.subGain && this.subOscB) {
-      const subVol = 0.065 + this.fearLevel * 0.14;
+      const subVol = 0.04 + this.fearLevel * 0.1;
       this.subGain.gain.setTargetAtTime(subVol, now, 0.18);
       this.subOscB.frequency.setTargetAtTime(42.3 + this.fearLevel * 2.8, now, 0.2);
     }
@@ -408,27 +529,30 @@ export class HorrorAudio {
     }
   }
 
-  public play(
-    name: string,
-    volume = 0.8,
-    pitch = 1.0,
-    bypassMuffle = false,
-    pan = 0
-  ): void {
-    if (!this.ctx || !this.worldBus || !this.internalBus) return;
-    void this.loadBuffer(name).then((buf) => {
-      if (!buf || !this.ctx || !this.worldBus || !this.internalBus) return;
+  /** Plays a one-shot through whatever `route` builds between it and the bus. */
+  private start(name: string, volume: number, pitch: number, route: (gain: GainNode) => void): void {
+    if (!this.ctx) return;
+    const asked = this.ctx.currentTime;
+    void this.loadBuffer(this.pickFile(name)).then((buf) => {
+      // A sound that took this long to arrive no longer belongs to what is on screen.
+      if (!buf || !this.ctx || this.ctx.currentTime - asked > 1.5) return;
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.playbackRate.value = Math.max(0.3, Math.min(2.5, pitch));
       const gain = this.ctx.createGain();
       gain.gain.value = Math.max(0.001, Math.min(0.85, volume * 0.72));
-      const panner = this.ctx.createStereoPanner();
-      panner.pan.value = Math.max(-1, Math.min(1, pan));
       src.connect(gain);
-      gain.connect(panner);
-      panner.connect(bypassMuffle ? this.internalBus : this.worldBus);
+      route(gain);
       src.start(0);
+    });
+  }
+
+  public play(name: string, volume = 0.8, pitch = 1.0, bypassMuffle = false, pan = 0): void {
+    this.start(name, volume, pitch, (gain) => {
+      const panner = this.ctx!.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      gain.connect(panner);
+      panner.connect(bypassMuffle ? this.internalBus! : this.worldBus!);
     });
   }
 
@@ -451,7 +575,7 @@ export class HorrorAudio {
     const vol = baseVol * closeness * (0.68 + this.syncFocus * 0.42);
     const stereoPan = entityPos ? this.computeStereoPan(entityPos) : 0;
 
-    void this.loadBuffer(name).then((buf) => {
+    void this.loadBuffer(this.pickFile(name)).then((buf) => {
       if (!buf || !this.ctx || !this.echoBus) return;
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
@@ -479,7 +603,45 @@ export class HorrorAudio {
     return Math.max(-0.92, Math.min(0.92, dot * 0.92));
   }
 
-  /** True 3D spatialized sound: distance attenuation + left/right stereo ear direction! */
+  /** Where a point in the world lies from your head: x to the right, z behind you. */
+  private placeInHead({ panner, balance }: Placement, sourcePos: THREE.Vector3, now?: number): void {
+    const dx = sourcePos.x - this.listenerPos.x;
+    const dz = sourcePos.z - this.listenerPos.z;
+    const sin = Math.sin(this.listenerYaw);
+    const cos = Math.cos(this.listenerYaw);
+    // Right on top of you a direction means nothing, so it settles in front.
+    const x = dx * cos - dz * sin;
+    const z = Math.hypot(dx, dz) < 0.3 ? -0.3 : dx * sin + dz * cos;
+    const side = this.computeStereoPan(sourcePos) * 0.6;
+    if (now === undefined) {
+      balance.pan.value = side;
+      panner.positionX.value = x;
+      panner.positionZ.value = z;
+    } else {
+      balance.pan.setTargetAtTime(side, now, 0.05);
+      panner.positionX.setTargetAtTime(x, now, 0.05);
+      panner.positionZ.setTargetAtTime(z, now, 0.05);
+    }
+  }
+
+  private makePlacement(): Placement {
+    const panner = this.ctx!.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.rolloffFactor = 0; // distance is handled by the gains here
+    const balance = this.ctx!.createStereoPanner();
+    panner.connect(balance);
+    return { panner, balance };
+  }
+
+  /** Walls take the edge off a sound, and so does having it behind you; its low end still comes through. */
+  private muffleHz(blocked: number, sourcePos: THREE.Vector3): number {
+    const dx = sourcePos.x - this.listenerPos.x;
+    const dz = sourcePos.z - this.listenerPos.z;
+    const behind = (dx * Math.sin(this.listenerYaw) + dz * Math.cos(this.listenerYaw)) / (Math.hypot(dx, dz) || 1);
+    return 16000 * Math.pow(0.05, blocked) * (1 - Math.max(0, behind) * 0.6);
+  }
+
+  /** A sound at a place: fades with distance, comes from its direction, and is dulled by walls in between. */
   public play3D(
     name: string,
     sourcePos: THREE.Vector3,
@@ -488,11 +650,81 @@ export class HorrorAudio {
     baseVol = 0.9,
     pitch = 1.0
   ): void {
-    const dist = sourcePos.distanceTo(listenerPos);
+    const dist = Math.hypot(sourcePos.x - listenerPos.x, sourcePos.z - listenerPos.z);
     if (dist > maxDist) return;
     const atten = Math.pow(1 - dist / maxDist, 1.45);
-    const pan = this.computeStereoPan(sourcePos);
     const leakBypass = this.earStolen && this.syncFocus > 0.35;
-    this.play(name, baseVol * atten * (leakBypass ? 0.88 : 1.0), pitch, leakBypass, pan);
+    const blocked = leakBypass ? 0 : this.occlusion(sourcePos, listenerPos);
+    const at = sourcePos.clone();
+    this.start(name, baseVol * atten * (leakBypass ? 0.88 : 1.0) * (1 - blocked * 0.3) * 1.25, pitch, (gain) => {
+      const muffle = this.ctx!.createBiquadFilter();
+      muffle.type = 'lowpass';
+      muffle.frequency.value = this.muffleHz(blocked, at);
+      const place = this.makePlacement();
+      this.placeInHead(place, at);
+      gain.connect(muffle);
+      muffle.connect(place.panner);
+      place.balance.connect(leakBypass ? this.internalBus! : this.worldBus!);
+    });
+  }
+
+  /** Replaces everything that makes a steady sound in the world. */
+  public setEmitters(emitters: Emitter[]): void {
+    for (const def of [...this.live.keys()]) this.stopEmitter(def);
+    this.emitters = emitters;
+    this.emitterTimer = 0;
+  }
+
+  private stopEmitter(def: Emitter): void {
+    const node = this.live.get(def);
+    if (!node || !this.ctx) return;
+    this.live.delete(def);
+    node.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.15);
+    node.source.stop(this.ctx.currentTime + 1);
+  }
+
+  /** Starts emitters you come near, moves the ones playing and stops the ones you left behind. */
+  private updateEmitters(dt: number): void {
+    if (!this.ctx || !this.worldBus) return;
+    this.emitterTimer -= dt;
+    if (this.emitterTimer > 0) return;
+    this.emitterTimer = 0.1;
+    const now = this.ctx.currentTime;
+    for (const def of this.emitters) {
+      const dist = Math.hypot(def.pos.x - this.listenerPos.x, def.pos.z - this.listenerPos.z);
+      const audible = dist < def.range && (!def.when || def.when());
+      let node = this.live.get(def);
+      if (!audible) {
+        if (node) this.stopEmitter(def);
+        continue;
+      }
+      if (!node) {
+        const buf = this.buffers.get(soundFile(def.loop));
+        if (!buf) {
+          void this.loadBuffer(soundFile(def.loop));
+          continue;
+        }
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0.0001;
+        const muffle = this.ctx.createBiquadFilter();
+        muffle.type = 'lowpass';
+        const place = this.makePlacement();
+        this.placeInHead(place, def.pos);
+        const source = this.loopSource(def.loop, buf);
+        source.connect(gain);
+        gain.connect(muffle);
+        muffle.connect(place.panner);
+        place.balance.connect(this.worldBus);
+        // Two lamps humming in step would sound like one.
+        source.start(0, LOOP_PAD + Math.random() * SOUND_LOOPS[def.loop]);
+        node = { def, gain, muffle, place, source };
+        this.live.set(def, node);
+      }
+      const blocked = this.occlusion(def.pos, this.listenerPos);
+      const volume = def.volume * Math.pow(1 - dist / def.range, 1.45) * (1 - blocked * 0.4);
+      node.gain.gain.setTargetAtTime(Math.max(0.0001, volume), now, 0.12);
+      node.muffle.frequency.setTargetAtTime(this.muffleHz(blocked, def.pos), now, 0.12);
+      this.placeInHead(node.place, def.pos, now);
+    }
   }
 }

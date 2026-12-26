@@ -482,7 +482,8 @@ export class HorrorUI {
         </div>
         <div class="title-controls">
           WASD 이동 · Shift 달리기 · C 웅크리기(눌러서 전환) · F 손전등 · E 상호작용 · Q 길게 누르기 감각 동조 · Tab 수첩 · Esc 일시 정지<br/>
-          ※ 진행 상황은 구역과 사건에 따라 자동으로 기록됩니다. 이어폰 착용을 권장합니다.
+          ※ 진행 상황은 구역과 사건에 따라 자동으로 기록됩니다. 이어폰 착용을 권장합니다.<br/>
+          효과음 일부: “Oculus Audio Pack 01” — Oculus VR, LLC (CC BY 4.0), 편집하여 사용
         </div>
       </div>
     `;
