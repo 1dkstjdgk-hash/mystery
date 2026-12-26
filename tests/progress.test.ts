@@ -184,10 +184,13 @@ describe('objectives', () => {
   it.each<[ChapterId, Record<string, boolean>, string]>([
     [1, {}, '끊어진 다리'], [1, { checkedBridge: true }, '밧줄을 찾아 배수로'],
     [1, { checkedBridge: true, rope: true }, '밧줄을 타고'], [1, { inDrain: true }, '건너편'],
-    [1, { inMorgue: true }, '0/3'], [1, { dr_0: true }, '1/3'], [1, all('dr'), '사다리'],
-    [1, { atOffice: true }, '관리동'], [1, { officeOpen: true }, '0/2'],
-    [1, { fuse_b: true }, '1/2'], [1, { fuse_a: true, fuse_b: true }, '배전함'],
-    [1, { power: true }, '신문'], [1, { readNews: true }, '침대'],
+    [1, { inMorgue: true }, '0/3'], [1, { inMorgue: true, dr_0: true }, '1/3'], [1, { inMorgue: true, ...all('dr') }, '사다리'],
+    [1, { atOffice: true }, '관리동'], [1, { atOffice: true, officeOpen: true }, '0/2'],
+    [1, { atOffice: true, fuse_b: true }, '1/2'], [1, { atOffice: true, fuse_a: true, fuse_b: true }, '배전함'],
+    [1, { atOffice: true, power: true }, '신문'], [1, { atOffice: true, readNews: true }, '침대'],
+    // Back in 308 after getting further: the way across comes first
+    [1, { checkedBridge: true, rope: true, fuse_a: true, fuse_b: true, power: true, readNews: true }, '관리동으로 돌아가자'],
+    [1, { ...all('dr'), officeOpen: true }, '지하 연결통로를 지나'], [1, all('dr'), '영안실을 지나'],
     [2, {}, '물에 잠긴 수치료실'], [2, { valveShut: true }, '301'], [2, { valveShut: true, br_0: true }, '1/3'],
     [2, all('br'), '계단'], [3, {}, '0/3'], [3, { sp_0: true, sp_2: true }, '2/3'],
     [3, all('sp'), '자물쇠'], [3, { vaultOpen: true }, '열쇠'], [3, { gotCourtyardKey: true }, '비상구'],

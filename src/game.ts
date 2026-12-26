@@ -23,7 +23,7 @@ import {
   ChapterSceneHooks,
 } from './chapters';
 import { HorrorUI } from './ui';
-import { endingFor, objectiveFor } from './progress';
+import { endingFor, initialLayer, objectiveFor } from './progress';
 
 export class LastNightBridgeGame {
   private container: HTMLElement;
@@ -52,6 +52,7 @@ export class LastNightBridgeGame {
   private runToken = 0;
   /** Scene delays run on game time, so pausing freezes them and a new scene drops them. */
   private waiters: Array<{ left: number; run: () => void }> = [];
+  private fadeTween: { from: number; to: number; t: number; dur: number } | null = null;
   private controlBeforePause = false;
   private crouchBeforeModal = false;
   private lockPausedAt = -Infinity;
@@ -60,6 +61,7 @@ export class LastNightBridgeGame {
   private objective = '';
   private dreamWatcherShown = false;
   private holdItemId = '';
+  private holdNeedsRelease = false;
   private keptProgress = new Map<string, number>();
 
   // Dynamic shader/visual state
@@ -172,7 +174,10 @@ export class LastNightBridgeGame {
           void this.enterTitleScreen(true);
         }
       },
-      onResume: () => this.setPaused(false),
+      onResume: () => {
+        if (this.paused) this.setPaused(false);
+        else this.returnFromNotebook();
+      },
       onReturnTitle: () => void this.enterTitleScreen(),
       onSensitivityChange: (v) => {
         this.player.sensitivity = v;
@@ -288,9 +293,7 @@ export class LastNightBridgeGame {
           this.player.control = false;
           this.releasePointerLock();
         } else if (this.phase === 'dream' || this.phase === 'reality') {
-          this.player.control = true;
-          this.player.crouching = this.crouchBeforeModal;
-          this.requestPointerLock();
+          this.returnFromNotebook();
         }
         return;
       }
@@ -299,9 +302,7 @@ export class LastNightBridgeGame {
       if (e.code === 'Escape' && this.phase !== 'title' && this.phase !== 'ending') {
         if (!document.getElementById('notebook-screen')!.classList.contains('hidden')) {
           this.ui.toggleNotebook(true);
-          this.player.control = true;
-          this.player.crouching = this.crouchBeforeModal;
-          this.requestPointerLock();
+          this.returnFromNotebook();
           return;
         }
         if (e.repeat || performance.now() - this.lockPausedAt < 250) return;
@@ -365,6 +366,13 @@ export class LastNightBridgeGame {
     }
   }
 
+  private returnFromNotebook(): void {
+    if (this.phase !== 'dream' && this.phase !== 'reality') return;
+    this.player.control = true;
+    this.player.crouching = this.crouchBeforeModal;
+    this.requestPointerLock();
+  }
+
   private setPaused(p: boolean): void {
     if (p === this.paused) return;
     this.paused = p;
@@ -408,14 +416,24 @@ export class LastNightBridgeGame {
   }
 
   private fade(alpha: number, sec: number): Promise<void> {
-    void this.ui.fadeTo(alpha, sec);
+    this.fadeTween = { from: this.ui.fadeAlpha(), to: alpha, t: 0, dur: sec };
     return this.wait(sec);
+  }
+
+  private tickFade(dt: number): void {
+    const f = this.fadeTween;
+    if (!f) return;
+    f.t += dt;
+    const u = Math.min(1, f.t / f.dur);
+    this.ui.setFade(f.from + (f.to - f.from) * u);
+    if (u >= 1) this.fadeTween = null;
   }
 
   /** Starts a scene that owns the game: anything an earlier scene was waiting for never resumes. */
   private beginScene(): number {
     this.waiters = [];
     this.camTween = null;
+    this.fadeTween = null;
     return ++this.runToken;
   }
 
@@ -552,7 +570,7 @@ export class LastNightBridgeGame {
     if (!resume) {
       this.state.data.zoneFlags = {};
       this.state.data.openDoors = [];
-      this.state.data.layer = ch === 2 || ch === 5 ? 'reality' : 'dream';
+      this.state.data.layer = initialLayer(ch);
     }
     this.state.save();
 
@@ -1478,6 +1496,7 @@ export class LastNightBridgeGame {
           if (val === this.state.data.code) {
             this.audio.play('good', 0.85, 1, true);
             this.world.setDoorOpen('service', true);
+            this.autoSaveCheckpoint(false);
             this.ui.say('열렸다. 꿈속 벽에 피로 적혀 있던 숫자가 진짜였다.', 4.0);
           } else if (val) {
             this.audio.play('bad', 0.8, 1, true);
@@ -1520,11 +1539,11 @@ export class LastNightBridgeGame {
         act: async () => {
           if (!this.flags.checkedBridge) {
             this.flags.checkedBridge = true;
-            this.autoSaveCheckpoint(false);
             this.ui.say('다리가 정말 끊어져 있다. 낡아서가 아니다… 밧줄이 칼로 깨끗하게 잘려 있다.', 4.6);
             // HIGH TENSION (ZERO JUMPSCARE): Awaken an active patrolling Stalker inside the hospital hallway!
             if (!this.flags.ch1HallStalker) {
               this.flags.ch1HallStalker = true;
+              this.autoSaveCheckpoint(false);
               this.audio.play('door', 0.42, 0.78);
               this.entity.waypoints = [
                 new THREE.Vector3(29, 0, 62),
@@ -1731,6 +1750,9 @@ export class LastNightBridgeGame {
             return;
           }
           this.state.addClue('newspaper');
+          const firstRead = !this.flags.readNews;
+          this.flags.readNews = true;
+          this.autoSaveCheckpoint(firstRead);
           this.player.control = false;
           this.releasePointerLock();
           this.audio.play('pick', 0.75, 1, true);
@@ -1740,10 +1762,8 @@ export class LastNightBridgeGame {
           );
           this.player.control = true;
           this.requestPointerLock();
-          if (!this.flags.readNews) {
-            this.flags.readNews = true;
+          if (firstRead) {
             this.ui.say('308호…… 내 방이다. 다리를 자른 건… 설마…', 4.4);
-            this.autoSaveCheckpoint(true);
             // Chilling silent apparition in the doorway!
             this.world.blackout = true;
             this.audio.play('whisper', 0.9);
@@ -2607,6 +2627,7 @@ export class LastNightBridgeGame {
     this.refreshCaptureHint(dt);
 
     if (!this.paused) {
+      this.tickFade(dt);
       this.tickWaiters(dt);
       this.refreshObjective();
       // Handle cinematic camera tween
@@ -2864,13 +2885,16 @@ export class LastNightBridgeGame {
     const label = typeof best.label === 'function' ? best.label() : best.label;
     const needsHold = this.needsHold(best);
 
+    const pressing = this.player.isKeyDown('KeyE');
+    if (!pressing) this.holdNeedsRelease = false;
     if (best.id !== this.holdItemId) {
+      this.holdNeedsRelease = pressing;
       this.holdItemId = best.id;
       this.holdProgress = this.keptProgress.get(best.id) ?? 0;
     }
 
     if (needsHold) {
-      if (this.player.isKeyDown('KeyE')) {
+      if (pressing && !this.holdNeedsRelease) {
         this.holdProgress += dt / (best.holdSec ?? 1.45);
         if (this.holdProgress >= 1) {
           this.holdProgress = 0;

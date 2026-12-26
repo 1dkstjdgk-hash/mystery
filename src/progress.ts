@@ -110,18 +110,27 @@ export function objectiveFor(chapter: ChapterId, layer: Layer, flags: Record<str
   }
   switch (chapter) {
     case 1: {
-      if (flags.readNews) return '관리동 침대에 누워 눈을 감자';
-      if (flags.power) return '경비실 벽의 신문 기사를 읽자';
       const fuses = count(flags, groups.fuses);
-      if (fuses === 2) return '배전함에 퓨즈를 끼워 전력을 켜자';
-      if (flags.officeOpen || fuses) return `관리동 안에서 퓨즈 2개를 찾자 (${fuses}/2)`;
-      if (flags.atOffice) return '관리동으로 들어가 전력을 복구하자';
-      if (flags.inDrain) return '배수로를 지나 건너편으로 올라가자';
       const drawers = count(flags, groups.drCount);
-      if (flags.morgueKey || drawers === 3) return '영안실 철문 너머 사다리를 올라가자';
-      if (flags.inMorgue || drawers) return `지하 영안실 서랍을 조사해 열쇠를 찾자 (${drawers}/3)`;
-      if (!flags.checkedBridge) return '끊어진 다리를 확인하고 관리동으로 갈 우회로를 찾자';
+      // Where the player stands decides first: waking in 308 means crossing the gorge again.
+      if (flags.atOffice) {
+        if (flags.readNews) return '관리동 침대에 누워 눈을 감자';
+        if (flags.power) return '경비실 벽의 신문 기사를 읽자';
+        if (fuses === 2) return '배전함에 퓨즈를 끼워 전력을 켜자';
+        if (flags.officeOpen || fuses) return `관리동 안에서 퓨즈 2개를 찾자 (${fuses}/2)`;
+        return '관리동으로 들어가 전력을 복구하자';
+      }
+      if (flags.inDrain) return '배수로를 지나 건너편으로 올라가자';
+      if (flags.inMorgue) {
+        return drawers === 3 ? '영안실 철문 너머 사다리를 올라가자'
+          : `지하 영안실 서랍을 조사해 열쇠를 찾자 (${drawers}/3)`;
+      }
+      if (!flags.checkedBridge && !drawers) return '끊어진 다리를 확인하고 관리동으로 갈 우회로를 찾자';
+      if (flags.officeOpen || fuses) {
+        return flags.rope ? '끊어진 다리의 밧줄을 타고 관리동으로 돌아가자' : '지하 연결통로를 지나 관리동으로 돌아가자';
+      }
       if (flags.rope) return '끊어진 다리에서 밧줄을 타고 배수로로 내려가자';
+      if (drawers) return '지하 연결통로로 내려가 영안실을 지나가자';
       return '308호 사물함에서 밧줄을 찾아 배수로로 내려가거나 지하 연결통로로 가자';
     }
     case 2: {

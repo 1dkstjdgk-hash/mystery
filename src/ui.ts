@@ -250,10 +250,8 @@ export class HorrorUI {
     this.fadeCurtain.style.opacity = String(Math.max(0, Math.min(1, alpha)));
   }
 
-  public async fadeTo(alpha: number, durationSec: number): Promise<void> {
-    this.fadeCurtain.style.transition = `opacity ${durationSec}s ease`;
-    this.fadeCurtain.style.opacity = String(Math.max(0, Math.min(1, alpha)));
-    await new Promise((r) => setTimeout(r, durationSec * 1000));
+  public fadeAlpha(): number {
+    return Number(this.fadeCurtain.style.opacity || 1);
   }
 
   public setChapterHeader(ch: ChapterId, _mode: 'dream' | 'reality'): void {
