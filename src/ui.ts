@@ -5,7 +5,26 @@ import {
   GameStateManager,
   REALITY_PATCHES,
 } from './state';
-import { ChapterId } from './types';
+import { BodyPartId, ChapterId } from './types';
+
+function isTouchOnlyDevice(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  if (window.matchMedia('(any-pointer: fine)').matches) return false;
+  const hasCoarse =
+    window.matchMedia('(pointer: coarse)').matches ||
+    window.matchMedia('(any-pointer: coarse)').matches;
+  const hasTouch = (navigator.maxTouchPoints ?? 0) > 0 || 'ontouchstart' in window;
+  const noHover = window.matchMedia('(hover: none)').matches;
+  return hasCoarse && (hasTouch || noHover);
+}
+
+const BODY_CONTROL_NOTES: Partial<Record<BodyPartId, string>> = {
+  leg: '이동 속도가 줄고 달리기 호흡 소모가 커집니다. 서서 걸으면 발소리가 크게 울리므로 C(웅크리기)로 소음을 줄이세요.',
+  arm: '문·차단기·보관함 등 무거운 장치는 E 키를 길게 눌러야 작동합니다.',
+  eye: 'Q를 길게 눌러 존재의 시야에 동조할 수 있습니다. 너무 오래 유지하면 위치가 들킵니다.',
+  ear: 'Q를 길게 눌러 존재의 청각에 동조할 수 있습니다. 너무 오래 유지하면 위치가 들킵니다.',
+  flashlight: 'Q를 길게 눌러 빼앗긴 손전등의 빛에 동조할 수 있습니다. 너무 오래 유지하면 위치가 들킵니다.',
+};
 
 export interface UIHandlers {
   onNewGame: () => void;
@@ -44,6 +63,7 @@ export class HorrorUI {
   private objectiveText!: HTMLElement;
   private worldModePill!: HTMLElement;
   private bodyPartsRow!: HTMLElement;
+  private bodyPenalties!: HTMLElement;
   private bottomActionBar!: HTMLElement;
   private syncFocusLabel!: HTMLElement;
   private staminaFill!: HTMLElement;
@@ -66,6 +86,7 @@ export class HorrorUI {
   private notebookScreen!: HTMLElement;
   private choiceScreen!: HTMLElement;
   private endingScreen!: HTMLElement;
+  private mobileNoticeScreen!: HTMLElement;
 
   private subTimer = 0;
   private bannerTimer = 0;
@@ -74,6 +95,8 @@ export class HorrorUI {
   private keypadResolve: ((code: string) => void) | null = null;
   private keypadValue = '';
   private notebookTab: 'clues' | 'patches' | 'body' = 'clues';
+  private baseModalOpen = false;
+  private mobileBlocked = false;
   public modalOpen = false;
   public hasUsedSyncOnce = false;
 
@@ -82,6 +105,7 @@ export class HorrorUI {
     this.state = state;
     this.handlers = handlers;
     this.buildDOM();
+    this.initMobileGuard();
   }
 
   private buildDOM(): void {
@@ -99,9 +123,10 @@ export class HorrorUI {
         </div>
         <div id="body-status-hud">
           <div class="body-parts-row" id="body-parts-row"></div>
+          <div id="body-penalties"></div>
+          <div id="sync-focus-label">빼앗긴 감각에 동조 중…</div>
           <div id="controls-hint">Tab 수사 수첩 · Esc 메뉴</div>
         </div>
-        <div id="sync-focus-label">빼앗긴 감각에 동조 중…</div>
         <div id="meters-hud">
           <div class="meter-row"><span>호흡</span><div class="meter-track"><div class="meter-fill" id="stamina-fill"></div></div></div>
           <div class="meter-row"><span>소음</span><div class="meter-track"><div class="meter-fill" id="noise-fill"></div></div></div>
@@ -128,6 +153,7 @@ export class HorrorUI {
       <div id="notebook-screen" class="overlay-screen hidden"></div>
       <div id="choice-screen" class="overlay-screen hidden"></div>
       <div id="ending-screen" class="overlay-screen hidden"></div>
+      <div id="mobile-notice-screen" class="overlay-screen hidden"></div>
     `;
     const wrap = document.createElement('div');
     wrap.innerHTML = html;
@@ -139,6 +165,7 @@ export class HorrorUI {
     this.objectiveText = document.getElementById('objective-text')!;
     this.worldModePill = document.getElementById('world-mode-pill')!;
     this.bodyPartsRow = document.getElementById('body-parts-row')!;
+    this.bodyPenalties = document.getElementById('body-penalties')!;
     this.bottomActionBar = document.getElementById('bottom-action-bar')!;
     this.syncFocusLabel = document.getElementById('sync-focus-label')!;
     this.staminaFill = document.getElementById('stamina-fill')!;
@@ -161,8 +188,53 @@ export class HorrorUI {
     this.notebookScreen = document.getElementById('notebook-screen')!;
     this.choiceScreen = document.getElementById('choice-screen')!;
     this.endingScreen = document.getElementById('ending-screen')!;
+    this.mobileNoticeScreen = document.getElementById('mobile-notice-screen')!;
 
+    this.renderMobileNotice();
     this.refreshBodyHUD();
+  }
+
+  private setModalState(open: boolean): void {
+    this.baseModalOpen = open;
+    const effective = this.baseModalOpen || this.mobileBlocked;
+    this.modalOpen = effective;
+    document.body.dataset.modalOpen = effective ? 'true' : 'false';
+    window.dispatchEvent(new CustomEvent('lnb:modalchange', { detail: { open: effective } }));
+  }
+
+  private renderMobileNotice(): void {
+    this.mobileNoticeScreen.innerHTML = `
+      <div class="mobile-notice-card" role="dialog" aria-modal="true" aria-labelledby="mobile-notice-title">
+        <div class="mobile-notice-kicker">PC ONLY · KEYBOARD &amp; MOUSE</div>
+        <h1 class="mobile-notice-title" id="mobile-notice-title">어젯밤의 다리</h1>
+        <p class="mobile-notice-lead">이 게임은 PC(키보드와 마우스) 환경에서 플레이해 주세요.</p>
+        <p class="mobile-notice-desc">
+          1인칭 시점 회전과 이동, 웅크리기, 감각 동조를 동시에 조작해야 하므로 휴대폰 및 터치 전용 기기에서는 플레이를 지원하지 않습니다.
+        </p>
+        <div class="mobile-notice-reqs">
+          <span>권장 조작</span>
+          <div>WASD 이동 · 마우스 시점 · Shift 달리기 · C 웅크리기 · F 손전등 · E 상호작용 · Q 길게 누르기</div>
+        </div>
+        <p class="mobile-notice-foot">PC 브라우저에서 같은 주소로 열거나, 키보드와 마우스를 연결하면 바로 시작할 수 있습니다.</p>
+      </div>
+    `;
+  }
+
+  private initMobileGuard(): void {
+    const sync = () => {
+      const blocked = isTouchOnlyDevice();
+      this.mobileBlocked = blocked;
+      this.mobileNoticeScreen.classList.toggle('hidden', !blocked);
+      this.setModalState(this.baseModalOpen);
+    };
+    sync();
+    if (typeof window.matchMedia === 'function') {
+      const mqFine = window.matchMedia('(any-pointer: fine)');
+      const mqCoarse = window.matchMedia('(pointer: coarse)');
+      mqFine.addEventListener?.('change', sync);
+      mqCoarse.addEventListener?.('change', sync);
+    }
+    window.addEventListener('resize', sync);
   }
 
   public setHudVisible(v: boolean): void {
@@ -258,13 +330,23 @@ export class HorrorUI {
     `;
     this.bodyPartsRow.innerHTML = svg;
 
+    // Show concise active limb-loss control cues only when leg or arm is missing
+    const penalties: string[] = [];
+    if (legLost) {
+      penalties.push('<div class="penalty-pill">다리 결손 · 걸음 소음↑ (C 웅크리기)</div>');
+    }
+    if (armLost) {
+      penalties.push('<div class="penalty-pill">왼팔 결손 · 무거운 조작 E 길게 누르기</div>');
+    }
+    this.bodyPenalties.innerHTML = penalties.join('');
+
     // Minimalist bottom HUD: ONLY show sleek [Q] 감각 동조 when a hijackable sense is actually stolen!
     const hasSyncSense = earLost || eyeLost || flashLost;
     if (hasSyncSense) {
       const hintClass = !this.hasUsedSyncOnce ? 'pulse-hint' : '';
       this.bottomActionBar.innerHTML = `
         <div class="action-key-pill hijack-sync ${syncActive ? 'active' : ''} ${hintClass}" id="pill-q-sync">
-          <kbd>Q</kbd>감각 동조
+          <kbd>Q</kbd>길게 눌러 감각 동조
           <div id="sync-overload-bar"></div>
         </div>
       `;
@@ -315,8 +397,11 @@ export class HorrorUI {
     }
     this.crosshair.classList.add('focused');
     this.interactBox.classList.add('visible');
-    this.interactPrompt.innerHTML = `<kbd>E</kbd>${label}`;
-    if (holdProgress > 0) {
+    const isHold = holdProgress > 0 || label.includes('길게 누르기');
+    this.interactPrompt.innerHTML = isHold
+      ? `<kbd class="hold-key">E 길게</kbd>${label}`
+      : `<kbd>E</kbd>${label}`;
+    if (isHold) {
       this.holdBarWrap.style.display = 'block';
       this.holdBarFill.style.width = `${Math.min(100, holdProgress * 100)}%`;
     } else {
@@ -363,7 +448,7 @@ export class HorrorUI {
     this.notebookScreen.classList.add('hidden');
     this.choiceScreen.classList.add('hidden');
     this.endingScreen.classList.add('hidden');
-    this.modalOpen = false;
+    this.setModalState(false);
   }
 
   public showTitle(hasSave: boolean): void {
@@ -371,7 +456,7 @@ export class HorrorUI {
     this.setHudVisible(false);
     this.setClickCaptureHint(false);
     this.titleScreen.classList.remove('hidden');
-    this.modalOpen = true;
+    this.setModalState(true);
 
     const savedLoc = ZONE_SHORT[this.state.data.chapter] ?? '병동 308호';
 
@@ -388,7 +473,7 @@ export class HorrorUI {
           <button class="horror-btn" id="btn-new">${hasSave ? '처음부터 다시 시작' : '눈을 뜬다'}</button>
         </div>
         <div class="title-controls">
-          WASD 이동 · Shift 달리기 · C 은신 · F 손전등 · E 상호작용 · Q 감각 동조 · Tab 수첩<br/>
+          WASD 이동 · Shift 달리기 · C 웅크리기(눌러서 전환) · F 손전등 · E 상호작용 · Q 길게 누르기 감각 동조 · Tab 수첩 · Esc 일시 정지<br/>
           ※ 진행 상황은 구역과 사건에 따라 자동으로 기록됩니다. 이어폰 착용을 권장합니다.
         </div>
       </div>
@@ -405,7 +490,25 @@ export class HorrorUI {
   public showPause(sens: number, vol: number, motion = 1.0): void {
     this.hideAllModals();
     this.pauseScreen.classList.remove('hidden');
-    this.modalOpen = true;
+    this.setModalState(true);
+
+    const legLost = this.state.hasLost('leg');
+    const armLost = this.state.hasLost('arm');
+    const limbAlerts: string[] = [];
+    if (legLost) {
+      limbAlerts.push(
+        `<div class="pause-limb-alert"><strong>다리 결손:</strong> 이동이 느려지고 달리기 호흡 소모가 커집니다. 서서 걸으면 발소리가 크게 울리므로 <kbd>C</kbd> 웅크리기로 소음을 줄이세요.</div>`
+      );
+    }
+    if (armLost) {
+      limbAlerts.push(
+        `<div class="pause-limb-alert"><strong>왼팔 결손:</strong> 문·차단기·보관함 등 무거운 장치는 <kbd>E</kbd>를 길게 눌러 조작합니다.</div>`
+      );
+    }
+    const limbSectionHtml =
+      limbAlerts.length > 0
+        ? `<div class="pause-limb-notes">${limbAlerts.join('')}</div>`
+        : `<div class="pause-limb-hint">※ 다리나 팔을 빼앗기면 이동 소음·호흡과 무거운 장치의 E 길게 누르기 조작이 달라집니다.</div>`;
 
     this.pauseScreen.innerHTML = `
       <div class="pause-card">
@@ -414,6 +517,20 @@ export class HorrorUI {
           <button class="horror-btn" id="p-resume">계속하기</button>
           <button class="horror-btn small" id="p-continue">마지막 자동 저장에서 다시</button>
           <button class="horror-btn small" id="p-title">타이틀 화면으로</button>
+        </div>
+        <div class="pause-controls">
+          <div class="pause-section-title">조작 안내</div>
+          <div class="pause-controls-grid">
+            <div class="ctrl-item"><kbd>WASD</kbd><span>이동</span></div>
+            <div class="ctrl-item ${legLost ? 'affected' : ''}"><kbd>Shift</kbd><span>달리기</span></div>
+            <div class="ctrl-item ${legLost ? 'affected' : ''}"><kbd>C</kbd><span>웅크리기 (눌러서 전환)</span></div>
+            <div class="ctrl-item"><kbd>F</kbd><span>손전등</span></div>
+            <div class="ctrl-item ${armLost ? 'affected' : ''}"><kbd>E</kbd><span>상호작용 · 사물함</span></div>
+            <div class="ctrl-item"><kbd>Q 길게 누르기</kbd><span>감각 동조</span></div>
+            <div class="ctrl-item"><kbd>Tab</kbd><span>수사 수첩</span></div>
+            <div class="ctrl-item"><kbd>Esc</kbd><span>일시 정지 / 닫기</span></div>
+          </div>
+          ${limbSectionHtml}
         </div>
         <div class="setting-row">
           <label>마우스 감도</label>
@@ -450,7 +567,7 @@ export class HorrorUI {
   public showNote(title: string, body: string, dark = false): Promise<void> {
     this.hideAllModals();
     this.noteScreen.classList.remove('hidden');
-    this.modalOpen = true;
+    this.setModalState(true);
     this.noteScreen.innerHTML = `
       <div class="note-card ${dark ? 'dark' : ''}">
         <div class="note-title">${title}</div>
@@ -469,14 +586,14 @@ export class HorrorUI {
     const r = this.noteResolve;
     this.noteResolve = null;
     this.noteScreen.classList.add('hidden');
-    this.modalOpen = false;
+    this.setModalState(false);
     r();
   }
 
   public showKeypad(title = '전자 자물쇠'): Promise<string> {
     this.hideAllModals();
     this.keypadScreen.classList.remove('hidden');
-    this.modalOpen = true;
+    this.setModalState(true);
     this.keypadValue = '';
 
     const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '지움', '0', '닫기'];
@@ -505,7 +622,7 @@ export class HorrorUI {
       const r = this.keypadResolve;
       this.keypadResolve = null;
       this.keypadScreen.classList.add('hidden');
-      this.modalOpen = false;
+      this.setModalState(false);
       r('');
       return;
     }
@@ -526,7 +643,7 @@ export class HorrorUI {
       this.keypadResolve = null;
       setTimeout(() => {
         this.keypadScreen.classList.add('hidden');
-        this.modalOpen = false;
+        this.setModalState(false);
         r(val);
       }, 140);
     }
@@ -535,12 +652,12 @@ export class HorrorUI {
   public toggleNotebook(forceClose = false): boolean {
     if (forceClose || !this.notebookScreen.classList.contains('hidden')) {
       this.notebookScreen.classList.add('hidden');
-      this.modalOpen = false;
+      this.setModalState(false);
       return false;
     }
     this.hideAllModals();
     this.notebookScreen.classList.remove('hidden');
-    this.modalOpen = true;
+    this.setModalState(true);
     this.renderNotebook();
     return true;
   }
@@ -576,10 +693,15 @@ export class HorrorUI {
       bodyHtml = BODY_PART_ORDER.map((id) => {
         const meta = BODY_PARTS[id];
         const lost = this.state.hasLost(id);
+        const ctrlNote = BODY_CONTROL_NOTES[id];
         return `
           <div class="nb-item ${lost ? 'danger' : ''}">
             <h4>${meta.nameKo} — ${lost ? '빼앗김 (존재가 흡수함)' : '온전함'}</h4>
-            <p>${lost ? `• 나의 결손: ${meta.playerPenaltyKo}\n• 존재의 진화: ${meta.entityGainKo}` : '아직 빼앗기지 않았다.'}</p>
+            <p>${
+              lost
+                ? `• 나의 결손: ${meta.playerPenaltyKo}\n• 존재의 진화: ${meta.entityGainKo}${ctrlNote ? `\n• 조작 변화: ${ctrlNote}` : ''}`
+                : '아직 빼앗기지 않았다.'
+            }</p>
           </div>
         `;
       }).join('');
@@ -593,7 +715,7 @@ export class HorrorUI {
             <button class="nb-tab ${this.notebookTab === 'patches' ? 'active' : ''}" data-t="patches">현실 패치 (${this.state.data.realityPatches.length})</button>
             <button class="nb-tab ${this.notebookTab === 'body' ? 'active' : ''}" data-t="body">신체 · 존재 진화 (${this.state.data.stolenParts.length}/5)</button>
           </div>
-          <button class="nb-tab" id="nb-close">닫기 (Tab)</button>
+          <button class="nb-tab nb-close" id="nb-close">닫기 (Tab)</button>
         </div>
         <div class="notebook-body">${bodyHtml}</div>
       </div>
@@ -614,7 +736,7 @@ export class HorrorUI {
   public showClimaxChoice(hasTruth: boolean): Promise<'truth' | 'cut'> {
     this.hideAllModals();
     this.choiceScreen.classList.remove('hidden');
-    this.modalOpen = true;
+    this.setModalState(true);
 
     this.choiceScreen.innerHTML = `
       <div class="choice-card">
@@ -642,12 +764,12 @@ export class HorrorUI {
     return new Promise<'truth' | 'cut'>((resolve) => {
       this.choiceScreen.querySelector('#ch-truth')!.addEventListener('click', () => {
         this.choiceScreen.classList.add('hidden');
-        this.modalOpen = false;
+        this.setModalState(false);
         resolve('truth');
       });
       this.choiceScreen.querySelector('#ch-cut')!.addEventListener('click', () => {
         this.choiceScreen.classList.add('hidden');
-        this.modalOpen = false;
+        this.setModalState(false);
         resolve('cut');
       });
     });
@@ -657,7 +779,7 @@ export class HorrorUI {
     this.hideAllModals();
     this.setHudVisible(false);
     this.endingScreen.classList.remove('hidden');
-    this.modalOpen = true;
+    this.setModalState(true);
     this.endingScreen.innerHTML = `
       <div class="ending-card">
         <div class="ending-tag">${tag}</div>

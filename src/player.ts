@@ -15,7 +15,7 @@ export class PlayerController {
   public targetEyeHeight = 1.62;
   public radius = 0.34;
 
-  public control = false;
+  private _control = false;
   public crouching = false;
   public sprinting = false;
   public syncing = false; // True while holding Q ("빼앗긴 감각 동조"): slows movement & blocks sprinting!
@@ -98,13 +98,47 @@ export class PlayerController {
     this.bindInput();
   }
 
+  public get control(): boolean {
+    return this._control;
+  }
+
+  public set control(value: boolean) {
+    this._control = value;
+    if (!value) {
+      this.keys.clear();
+      this.dragging = false;
+      this.sprinting = false;
+      this.crouching = false;
+    }
+  }
+
+  public resetCrouch(): void {
+    this.crouching = false;
+  }
+
+  private isModalOpen(): boolean {
+    return document.body.dataset.modalOpen === 'true';
+  }
+
   public onStep(cb: (loud: boolean) => void): void {
     this.stepCallback = cb;
   }
 
   private bindInput(): void {
     window.addEventListener('keydown', (e) => {
+      if (this.isModalOpen()) return;
       this.keys.add(e.code);
+      if (
+        e.code === 'KeyC' &&
+        !e.repeat &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        this._control &&
+        !this.hiddenLocker
+      ) {
+        this.crouching = !this.crouching;
+      }
     });
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
@@ -112,6 +146,15 @@ export class PlayerController {
     window.addEventListener('blur', () => {
       this.keys.clear();
       this.dragging = false;
+    });
+    window.addEventListener('lnb:modalchange', (ev) => {
+      const open = (ev as CustomEvent<{ open: boolean }>).detail?.open;
+      if (open) {
+        this.keys.clear();
+        this.dragging = false;
+        this.sprinting = false;
+        this.crouching = false;
+      }
     });
 
     document.addEventListener('pointerlockchange', () => {
@@ -125,7 +168,7 @@ export class PlayerController {
     });
 
     document.addEventListener('mousemove', (e) => {
-      if (!this.control) return;
+      if (!this._control || this.isModalOpen()) return;
       if (this.pointerLocked) {
         if (this.ignoreLockFrames > 0) {
           this.ignoreLockFrames--;
@@ -153,11 +196,11 @@ export class PlayerController {
     });
 
     window.addEventListener('contextmenu', (e) => {
-      if (this.control) e.preventDefault();
+      if (this._control && !this.isModalOpen()) e.preventDefault();
     });
 
     window.addEventListener('mousedown', (e) => {
-      if (!this.control) return;
+      if (!this._control || this.isModalOpen()) return;
       if (e.button === 2 && !this.pointerLocked) {
         this.dragging = true;
         this.lastDrag.set(e.clientX, e.clientY);
@@ -211,6 +254,7 @@ export class PlayerController {
     this.velocity.set(0, 0, 0);
     this.hiddenLocker = null;
     this.crouching = false;
+    this.sprinting = false;
     this.syncCamera(0);
   }
 
@@ -235,6 +279,8 @@ export class PlayerController {
     this.yaw = locker.lookYaw;
     this.pitch = 0;
     this.velocity.set(0, 0, 0);
+    this.crouching = false;
+    this.sprinting = false;
     this.flashOn = false;
     this.noiseLevel = 0.35; // closing locker makes slight sound
     this.lastNoisePos.copy(locker.pos);
@@ -244,6 +290,8 @@ export class PlayerController {
     if (!this.hiddenLocker) return;
     this.pos.copy(this.hiddenLocker.exitPos);
     this.hiddenLocker = null;
+    this.crouching = false;
+    this.sprinting = false;
     this.noiseLevel = 0.3;
     this.lastNoisePos.copy(this.pos);
   }
@@ -262,9 +310,9 @@ export class PlayerController {
     const lostArm = this.state.hasLost('arm');
     const lostFlash = this.state.hasLost('flashlight');
 
-    if (this.control && !this.hiddenLocker) {
-      // Crouch toggle via C or hold Ctrl
-      this.crouching = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyC');
+    const activeControl = this._control && !this.isModalOpen();
+
+    if (activeControl && !this.hiddenLocker) {
       this.targetEyeHeight = this.crouching ? 1.04 : 1.62;
 
       let ix = 0;
@@ -335,7 +383,7 @@ export class PlayerController {
     }
 
     // Smoothly blend bob & strafe lean & dynamic FOV (sprint widens FOV, Q-sync tightens focus!)
-    const movingActive = this.control && !this.hiddenLocker && this.speedNow > 0.25;
+    const movingActive = activeControl && !this.hiddenLocker && this.speedNow > 0.25;
     this.bobBlend += ((movingActive ? 1 : 0) - this.bobBlend) * Math.min(1, dt * 7.5);
 
     const targetStrafeRoll = movingActive ? -this.currentStrafeInput * 0.018 * this.motionIntensity : 0;
