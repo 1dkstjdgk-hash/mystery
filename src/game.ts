@@ -566,6 +566,17 @@ export class LastNightBridgeGame {
   // START CHAPTER (1..5)
   // =========================================================================
   private async startChapter(ch: ChapterId, resume: boolean): Promise<void> {
+    try {
+      await this.runChapter(ch, resume);
+    } catch (error) {
+      if (!this.loading) throw error;
+      // The area could not be built: go back to the title instead of leaving a black screen.
+      console.error('Chapter failed to load', error);
+      await this.enterTitleScreen();
+    }
+  }
+
+  private async runChapter(ch: ChapterId, resume: boolean): Promise<void> {
     const token = this.beginScene();
     this.loading = true;
     this.phase = 'cutscene';
