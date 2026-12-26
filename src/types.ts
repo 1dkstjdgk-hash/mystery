@@ -1,5 +1,6 @@
-import * as THREE from 'three';
+import type * as THREE from 'three';
 
+export type Layer = 'dream' | 'reality';
 export type ChapterId = 1 | 2 | 3 | 4 | 5;
 
 export type BodyPartId = 'ear' | 'eye' | 'flashlight' | 'leg' | 'arm';
@@ -37,6 +38,8 @@ export interface ClueEntry {
 }
 
 export interface GameSaveState {
+  version: 3;
+  layer: Layer;
   code: string;
   morgueCode: string;
   chapter: ChapterId;

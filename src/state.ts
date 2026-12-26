@@ -1,3 +1,4 @@
+import { normalizeSave } from './progress';
 import {
   BodyPartId,
   BodyPartMeta,
@@ -183,8 +184,22 @@ export const CLUE_CATALOG: Record<string, ClueEntry> = {
 
 const SAVE_KEY = 'last_night_bridge_3d_save_v2';
 
+function preserveCorruptSave(raw: string): void {
+  const backup = SAVE_KEY + '_corrupt';
+  for (let index = 0; ; index++) {
+    const key = index === 0 ? backup : backup + '_' + index;
+    const previous = localStorage.getItem(key);
+    if (previous === raw) return;
+    if (previous === null) {
+      localStorage.setItem(key, raw);
+      return;
+    }
+  }
+}
+
 export class GameStateManager {
   public data: GameSaveState;
+  private backupPending = false;
 
   constructor() {
     this.data = this.createFresh();
@@ -195,6 +210,8 @@ export class GameStateManager {
     const dd = 11 + Math.floor(Math.random() * 18);
     const code = `${String(mm).padStart(2, '0')}${String(dd).padStart(2, '0')}`;
     return {
+      version: 3,
+      layer: 'dream',
       code,
       morgueCode: '0307',
       chapter: 1,
@@ -219,21 +236,37 @@ export class GameStateManager {
     }
   }
 
-  public save(): void {
+  public save(): boolean {
+    if (this.backupPending) return false;
     try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(this.data));
+      const save = normalizeSave(this.data);
+      if (!save) return false;
+      localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+      return true;
     } catch {
-      // ignore storage errors
+      return false;
     }
   }
 
   public load(): boolean {
+    this.backupPending = true;
     try {
       const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw) as Partial<GameSaveState>;
-      if (!parsed.code) return false;
-      this.data = { ...this.createFresh(), ...parsed };
+      if (raw === null) {
+        this.backupPending = false;
+        return false;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+      const save = normalizeSave(parsed);
+      if (!save) preserveCorruptSave(raw);
+      this.backupPending = false;
+      if (!save) return false;
+      this.data = save;
       return true;
     } catch {
       return false;
@@ -243,6 +276,7 @@ export class GameStateManager {
   public resetNew(startChapter: ChapterId = 1): void {
     this.data = this.createFresh();
     this.data.chapter = startChapter;
+    this.data.layer = startChapter === 5 ? 'reality' : 'dream';
     this.data.maxChapterUnlocked = Math.max(startChapter, 1) as ChapterId;
     this.save();
   }
