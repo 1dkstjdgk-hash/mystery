@@ -505,6 +505,7 @@ export class UnknownEntity {
   }
 
   private pickNextHabitLocker(origin: THREE.Vector3): { locker: LockerSpot; kind: LockerCheckKind } | null {
+    if (this.grace) return null;
     let best: LockerMemoryEntry | null = null;
     let bestDist = Infinity;
 

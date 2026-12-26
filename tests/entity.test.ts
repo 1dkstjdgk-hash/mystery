@@ -454,6 +454,29 @@ describe('UnknownEntity locker habit learning', () => {
     expect(onCatch).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a well-used locker alone until the head start is over', async () => {
+    const { entity } = await createEntity();
+    const onCatch = vi.fn();
+    const onLockerCheck = vi.fn();
+    entity.onCatch(onCatch);
+    entity.onLockerCheck(onLockerCheck);
+    entity.waypoints = [new THREE.Vector3(20, 0, 0), new THREE.Vector3(20, 0, 10)];
+    const locker = createLocker('lk_grace', 0, 5);
+    const player = createMockPlayer(locker.pos);
+    player.hiddenLocker = locker;
+
+    for (const [grace, catches] of [[true, 0], [false, 1]] as const) {
+      entity.showAt(new THREE.Vector3(0, 0, 0), 'patrol', new THREE.Vector3(10, 0, 0));
+      if (grace) entity.startGrace(new THREE.Vector3(0, 0, -30), 30);
+      for (let i = 0; i < 3; i++) entity.noteLockerEntered(locker, player as unknown as PlayerController, openNav);
+      entity.investigateTarget = new THREE.Vector3(0, 0, 1);
+      entity.mode = 'investigate';
+      step(entity, player, openNav, 7.5);
+      expect(onLockerCheck).toHaveBeenCalledTimes(catches);
+      expect(onCatch).toHaveBeenCalledTimes(catches);
+    }
+  });
+
   it('checks the most frequently used locker within 14m first and clears memory on resetMemory', async () => {
     const { entity } = await createEntity();
     const checks: Array<{ kind: string; id: string }> = [];

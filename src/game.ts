@@ -67,7 +67,7 @@ export class LastNightBridgeGame {
   /** Lights and markers that exist only while the current scene plays */
   private sceneProps = new THREE.Group();
   private loading = false;
-  private releasedAt = 0;
+  private releasedAt = -Infinity;
   private quickCatches = 0;
 
   // Dynamic shader/visual state
@@ -614,6 +614,8 @@ export class LastNightBridgeGame {
     this.world.clear();
     this.interactables = [];
     this.keptProgress.clear();
+    this.quickCatches = 0;
+    this.releasedAt = -Infinity;
     this.entity.resetMemory();
     this.flags = resume ? { ...(this.state.data.zoneFlags || {}) } : {};
     this.entity.hide();
@@ -958,7 +960,8 @@ export class LastNightBridgeGame {
   private async handleEntityCatch(): Promise<void> {
     if (this.phase === 'cutscene' || this.phase === 'title' || this.phase === 'ending') return;
     const token = this.beginScene();
-    this.quickCatches = this.elapsed - this.releasedAt < 75 ? this.quickCatches + 1 : 0;
+    const soon = this.phase === 'reality' && this.elapsed - this.releasedAt < 75;
+    this.quickCatches = soon ? this.quickCatches + 1 : 0;
     this.phase = 'cutscene';
     this.player.control = false;
     // Sudden vacuum of silence — infinitely creepier than a loud jumpscare scream!
