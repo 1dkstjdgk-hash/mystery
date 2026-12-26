@@ -41,6 +41,8 @@ export class WorldBuilder implements GridNav {
   public rainSystem: THREE.Points | null = null;
   public rainEnabled = false;
   public blackout = false;
+  /** Cells the entity must walk around for now, such as electrified water */
+  public blockedCells = new Set<string>();
 
   // Real-time Haunted Mirrors (e.g. Room 308 Mirror showing your eroding reflection!)
   public mirrors: Array<{
@@ -80,6 +82,7 @@ export class WorldBuilder implements GridNav {
     this.hiddenTruths = [];
     this.root.clear();
     this.cells.clear();
+    this.blockedCells.clear();
     this.colliders = [];
     this.doors.clear();
     this.lights = [];
@@ -858,7 +861,7 @@ export class WorldBuilder implements GridNav {
         const nKey = this.key(nx, nz);
         if (closed.has(nKey)) continue;
         const kind = this.cells.get(nKey);
-        if (!kind || kind === 'g') continue;
+        if (!kind || kind === 'g' || this.blockedCells.has(nKey)) continue;
 
         const tentativeG = cur.g + 1;
         if (tentativeG < (gScore.get(nKey) ?? Infinity)) {
@@ -871,6 +874,18 @@ export class WorldBuilder implements GridNav {
     }
 
     return [from.clone(), to.clone()];
+  }
+
+  public isWalkLineClear(from: THREE.Vector3, to: THREE.Vector3): boolean {
+    const steps = Math.max(4, Math.ceil(from.distanceTo(to) / 0.5));
+    const p = new THREE.Vector3();
+    for (let i = 1; i <= steps; i++) {
+      p.lerpVectors(from, to, i / steps);
+      const [x, z] = this.cellOf(p);
+      const key = this.key(x, z);
+      if (this.cells.get(key) === 'g' || this.blockedCells.has(key)) return false;
+    }
+    return this.isLineOfSightClear(from, to);
   }
 
   public isLineOfSightClear(from: THREE.Vector3, to: THREE.Vector3): boolean {

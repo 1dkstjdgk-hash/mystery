@@ -430,7 +430,7 @@ export async function buildChapter2(
     { x0: 10, z0: 26, x1: 15, z1: 30, kind: '.' },
     { x0: 12, z0: 25, x1: 12, z1: 25, kind: 'D' },
     // South Cross Corridor
-    { x0: 5, z0: 23, x1: 20, z1: 24, kind: '.' },
+    { x0: 5, z0: 23, x1: 15, z1: 24, kind: '.' },
     // Central East Wing Hydrotherapy Hall (floods & electrifies when patched!)
     { x0: 11, z0: 10, x1: 14, z1: 22, kind: 'w' },
     // West Side Isolation Corridor & Rooms 301, 304 (Breaker 1 & 2)
@@ -443,8 +443,11 @@ export async function buildChapter2(
     { x0: 19, z0: 10, x1: 20, z1: 22, kind: '.' },
     { x0: 21, z0: 15, x1: 21, z1: 15, kind: 'D' },
     { x0: 22, z0: 13, x1: 25, z1: 18, kind: '.' }, // Dr. Kang's Exam Room
+    // The east wing is only reachable through the hydrotherapy hall, once the water is gone
+    { x0: 15, z0: 12, x1: 18, z1: 12, kind: '.' },
+    { x0: 15, z0: 20, x1: 18, z1: 20, kind: '.' },
     // North Cross Corridor & Basement Descent Gate
-    { x0: 5, z0: 8, x1: 20, z1: 9, kind: '.' },
+    { x0: 5, z0: 8, x1: 15, z1: 9, kind: '.' },
     { x0: 12, z0: 7, x1: 12, z1: 7, kind: 'D' },
     { x0: 10, z0: 4, x1: 15, z1: 6, kind: 's' }, // Basement Stairs
   ];
@@ -469,6 +472,30 @@ export async function buildChapter2(
   await world.addHideLocker('ch2_lock_w2', new THREE.Vector3(10.5, 0, 23.0), Math.PI / 2);
   await world.addHideLocker('ch2_lock_e1', new THREE.Vector3(41.4, 0, 38.0), -Math.PI / 2);
   await world.addHideLocker('ch2_lock_e2', new THREE.Vector3(41.4, 0, 22.0), -Math.PI / 2);
+  await world.addHideLocker('ch2_lock_exam', new THREE.Vector3(51.4, 0, 36.6), -Math.PI / 2);
+
+  // Drain valve on the hall's west wall: turning it means turning your back on the hall
+  const iron = assets.getMaterial('iron');
+  const valvePipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 3.2, 12), iron);
+  valvePipe.position.set(22.2, 1.6, 31.5);
+  world.root.add(valvePipe);
+  const valveWheel = new THREE.Group();
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0x8c1a14, roughness: 0.55, metalness: 0.4 });
+  valveWheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.035, 10, 28), rimMat));
+  for (let i = 0; i < 2; i++) {
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.04, 0.04), rimMat);
+    spoke.rotation.z = (i * Math.PI) / 2;
+    valveWheel.add(spoke);
+  }
+  const valveMount = new THREE.Group();
+  valveMount.position.set(22.42, 1.35, 31.5);
+  valveMount.rotation.y = Math.PI / 2;
+  valveMount.add(valveWheel);
+  world.root.add(valveMount);
+  world.addPointLight(new THREE.Vector3(23.0, 2.3, 31.5), 0xff4a33, 3.2, 8, () => true, 0.2);
+
+  // Wet trail from the hall to Bed 308
+  world.addDecal('bloodtrail', new THREE.Vector3(25.35, 0.02, 57.4), 0.9, 2.0, 0, true);
 
   // Flooded Electrified Hallway Patch Visuals & Collider!
   const floodGroup = new THREE.Group();
@@ -522,7 +549,7 @@ export async function buildChapter2(
     height: 0.4,
     font: 'bold 46px "Noto Sans KR", sans-serif',
   });
-  world.addWallText('소리를 내지 마', new THREE.Vector3(2.1, 1.6, 36.2), Math.PI / 2, {
+  world.addWallText('두 번 숨지 마', new THREE.Vector3(2.1, 1.6, 36.2), Math.PI / 2, {
     color: '#7a0a0a',
     width: 2.0,
     height: 0.6,
@@ -557,6 +584,17 @@ export async function buildChapter2(
 
   let drained = false;
   let floodActive = false;
+  const applyFlood = () => {
+    floodGroup.visible = floodActive;
+    floodBlockSouth.enabled = floodActive;
+    floodBlockNorth.enabled = floodActive;
+    for (let x = 11; x <= 14; x++) {
+      for (let z = 10; z <= 22; z++) {
+        if (floodActive) world.blockedCells.add(world.key(x, z));
+        else world.blockedCells.delete(world.key(x, z));
+      }
+    }
+  };
 
   return {
     chapter: 2,
@@ -569,17 +607,16 @@ export async function buildChapter2(
       drainFlood: () => {
         drained = true;
         floodActive = false;
-        floodGroup.visible = false;
-        floodBlockSouth.enabled = false;
-        floodBlockNorth.enabled = false;
+        applyFlood();
+      },
+      setValveTurn: (progress: number) => {
+        valveWheel.rotation.z = -progress * Math.PI * 5;
       },
       isFloodActive: () => floodActive,
     },
     setRealityMode: (reality: boolean, patched: boolean) => {
       floodActive = reality && patched && !drained;
-      floodGroup.visible = floodActive;
-      floodBlockSouth.enabled = floodActive;
-      floodBlockNorth.enabled = floodActive;
+      applyFlood();
     },
     tick: (_dt: number, time: number) => {
       if (floodActive) {

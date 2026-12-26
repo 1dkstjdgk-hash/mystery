@@ -77,6 +77,10 @@ export interface Interactable {
   loud?: boolean;
   /** Always needs a held press, for choices that cannot be undone */
   hold?: boolean;
+  /** Seconds a held press takes (default 1.45) */
+  holdSec?: number;
+  /** Keep partial progress when the key is released or the player looks away */
+  keepProgress?: boolean;
   act: () => void | Promise<void>;
 }
 
