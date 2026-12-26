@@ -11,7 +11,7 @@
 - **심리스 진행 & 자동 저장**: 챕터 구분 없이 하나의 긴 호흡으로 이어지며, 구역과 사건마다 자동으로 진행 상태가 저장됩니다.
 
 ## 조작법
-- `WASD` 이동 · `Shift` 달리기 · `C` / `Ctrl` 웅크리기(은신)
+- `WASD` 이동 · `Shift` 달리기 · `C` 웅크리기 켜기/끄기(은신)
 - `E` 상호작용 / 사물함 숨기 · `F` 손전등
 - `Q` (길게 누르기) 빼앗긴 감각 동조 (시야 잭)
 - `Tab` / `J` 수사 수첩 · `Esc` 일시정지 및 설정
@@ -21,3 +21,6 @@
 npm install
 npm run dev
 ```
+
+## 에셋 출처
+- 캐릭터 기본 인체: Blender Studio [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/) (CC0). 제작 방법은 `tools/characters/README.md`.

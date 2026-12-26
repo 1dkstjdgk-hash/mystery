@@ -31,11 +31,15 @@ vi.mock('../src/entityMesh', () => {
       LegR: new THREE.Group(),
       ShinL: new THREE.Group(),
       ShinR: new THREE.Group(),
+      HandR: new THREE.Group(),
     };
     root.add(eyeGroup, earGroup, flashlightGroup, mistPoints);
     return {
       root,
       parts,
+      grip: new THREE.Object3D(),
+      bodyY: 1.02,
+      setLiving: vi.fn(),
       eyeGroup,
       earGroup,
       flashlightGroup,
@@ -46,17 +50,23 @@ vi.mock('../src/entityMesh', () => {
     };
   };
 
-  const makeShell = () => ({
+  const makeShell = async () => ({
     group: new THREE.Group(),
+    parts: {},
+    grip: new THREE.Object3D(),
+    torch: new THREE.Group(),
+    mirrorLight: new THREE.PointLight(),
     materials: [new THREE.MeshStandardMaterial()],
-    heartCore: new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()),
+    heartCore: new THREE.Sprite(),
     heartLight: new THREE.PointLight(),
     sightjackAura: new THREE.Group(),
     sightjackRing: new THREE.Mesh(new THREE.RingGeometry(), new THREE.MeshBasicMaterial()),
   });
 
   return {
-    buildFacelessShadowEntity: makeRig,
+    buildFacelessShadowEntity: async () => makeRig(),
+    buildPatientDouble: async () => makeRig(),
+    placeInHand: vi.fn(),
     buildSmoothPlayerShell: makeShell,
   };
 });

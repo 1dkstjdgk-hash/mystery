@@ -236,11 +236,15 @@ export class PlayerController {
 
   public async setHeld(item: HeldItem): Promise<void> {
     this.held = item;
-    ++this.heldVersion;
+    const version = ++this.heldVersion;
+    if (!item) {
+      this.handGroup.clear();
+      return;
+    }
+    const m = await buildSmoothFirstPersonHand(item);
+    // Something else was picked up while the model was loading.
+    if (version !== this.heldVersion) return;
     this.handGroup.clear();
-    if (!item) return;
-    // Use smooth HD sculpted first-person hand + metallic flashlight (zero blocky cuboid fingers!)
-    const m = buildSmoothFirstPersonHand(item);
     this.handGroup.add(m);
   }
 

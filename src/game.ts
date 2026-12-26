@@ -12,6 +12,7 @@ import { HorrorAudio } from './audio';
 import { AssetLibrary } from './assets';
 import { HorrorPostProcess } from './postprocess';
 import { PlayerController } from './player';
+import { preloadCharacters } from './entityMesh';
 import { UnknownEntity } from './entity';
 import { WorldBuilder } from './worldBuilder';
 import {
@@ -213,23 +214,20 @@ export class LastNightBridgeGame {
   }
 
   private async boot(): Promise<void> {
+    const characters = preloadCharacters();
     await this.assets.preloadModels([
       'ghost',
-      'man',
       'bed',
       'door',
       'steel_door',
       'locker',
-      'hand_flash',
-      'hand_knife',
-      'hand_open',
-      'hand_open_blood',
       'ear',
       'eyeball',
       'arm',
       'foot',
       'lantern',
     ]);
+    await characters;
     await this.enterTitleScreen();
     this.animate();
   }
@@ -620,6 +618,8 @@ export class LastNightBridgeGame {
     }
 
     await this.entity.setup();
+    await this.warmUpViews(token);
+    if (token !== this.runToken) return;
     this.registerChapterInteractables(ch);
 
     // Restore unlocked doors & mid-zone progress cleanly on seamless Continue!
@@ -2629,6 +2629,68 @@ export class LastNightBridgeGame {
   // =========================================================================
   // MAIN RENDER & UPDATE LOOP
   // =========================================================================
+  /** Runs `draw` with your body in the scene instead of the first-person hand. */
+  private withBody(draw: () => void): void {
+    const shell = this.entity.playerShell.visible;
+    const hand = this.player.handGroup.visible;
+    this.entity.playerShell.visible = true;
+    this.player.handGroup.visible = false;
+    draw();
+    this.player.handGroup.visible = hand;
+    this.entity.playerShell.visible = shell;
+  }
+
+  private asMirror(mirror: WorldBuilder['mirrors'][number], draw: () => void): void {
+    this.withBody(() => {
+      mirror.mesh.visible = false;
+      this.entity.setMirrorGlow(true);
+      this.renderer.setRenderTarget(mirror.target);
+      draw();
+      this.entity.setMirrorGlow(false);
+      mirror.mesh.visible = true;
+    });
+  }
+
+  private asEntityEye(draw: () => void): void {
+    this.withBody(() => {
+      this.entity.setEyeRenderGlow(true);
+      this.renderer.setRenderTarget(this.post.entityRenderTarget);
+      draw();
+      this.entity.setEyeRenderGlow(false);
+    });
+  }
+
+  /**
+   * Each view lights the scene differently and needs its own shaders. Building them behind the black
+   * screen keeps the first press of Q, or the first look in the mirror, from freezing the game.
+   */
+  private async warmUpViews(token: number): Promise<void> {
+    const shown = this.entity.group.visible;
+    const jobs: Promise<unknown>[] = [];
+    const build = (camera: THREE.Camera) => () => {
+      jobs.push(this.renderer.compileAsync(this.scene, camera));
+    };
+    for (const visible of [true, false]) {
+      this.entity.group.visible = visible;
+      for (const mirror of this.world.mirrors) this.asMirror(mirror, build(mirror.camera));
+    }
+    this.entity.group.visible = true;
+    this.asEntityEye(build(this.entity.entityCamera));
+    this.entity.group.visible = shown;
+    this.renderer.setRenderTarget(null);
+    await Promise.all(jobs);
+    if (token !== this.runToken) return;
+
+    // One real frame of each uploads the textures and geometry as well
+    this.entity.group.visible = true;
+    for (const mirror of this.world.mirrors) {
+      this.asMirror(mirror, () => this.renderer.render(this.scene, mirror.camera));
+    }
+    this.asEntityEye(() => this.renderer.render(this.scene, this.entity.entityCamera));
+    this.entity.group.visible = shown;
+    this.renderer.setRenderTarget(null);
+  }
+
   private animate = (): void => {
     requestAnimationFrame(this.animate);
     const dt = Math.min(0.05, this.clock.getDelta());
@@ -2805,16 +2867,7 @@ export class LastNightBridgeGame {
     // 1) Room 308 Haunted Mirror real-time reflection (shows your hollowing reflection!)
     for (const mirror of this.world.mirrors) {
       if (!this.paused && mirror.pos.distanceTo(this.player.pos) < 11.5) {
-        const prevShellVis = this.entity.playerShell.visible;
-        const prevHandVis = this.player.handGroup.visible;
-        this.entity.playerShell.visible = true;
-        this.player.handGroup.visible = false;
-        mirror.mesh.visible = false;
-        this.renderer.setRenderTarget(mirror.target);
-        this.renderer.render(this.scene, mirror.camera);
-        mirror.mesh.visible = true;
-        this.player.handGroup.visible = prevHandVis;
-        this.entity.playerShell.visible = prevShellVis;
+        this.asMirror(mirror, () => this.renderer.render(this.scene, mirror.camera));
       }
     }
 
@@ -2826,16 +2879,7 @@ export class LastNightBridgeGame {
       this.phase !== 'title' &&
       this.phase !== 'ending';
     if (renderEntityEye) {
-      const prevShellVis = this.entity.playerShell.visible;
-      const prevHandVis = this.player.handGroup.visible;
-      this.entity.playerShell.visible = true;
-      this.player.handGroup.visible = false;
-      this.entity.setEyeRenderGlow(true);
-      this.renderer.setRenderTarget(this.post.entityRenderTarget);
-      this.renderer.render(this.scene, this.entity.entityCamera);
-      this.entity.setEyeRenderGlow(false);
-      this.player.handGroup.visible = prevHandVis;
-      this.entity.playerShell.visible = prevShellVis;
+      this.asEntityEye(() => this.renderer.render(this.scene, this.entity.entityCamera));
     }
 
     this.renderer.setRenderTarget(null);

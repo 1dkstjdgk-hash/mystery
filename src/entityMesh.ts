@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 /** Soft radial smoke / mist sprite texture (no square pixel points!) */
 export function createSoftParticleTexture(streak = false): THREE.CanvasTexture {
@@ -30,59 +32,113 @@ export function createSoftParticleTexture(streak = false): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-resolution uncanny pale waxy skin texture for the faceless head */
-function createFacelessSkinTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext('2d')!;
+// Characters are modelled in Blender (tools/characters) from one human base mesh: the patient of
+// room 308, and the same body stretched and dried out into the unknown entity.
+type CharacterFile = 'player' | 'entity' | 'hands';
+const loader = new GLTFLoader();
+const files = new Map<CharacterFile, Promise<THREE.Group>>();
 
-  // Pale bone-ivory / cold ash base
-  const bg = ctx.createRadialGradient(256, 230, 30, 256, 256, 300);
-  bg.addColorStop(0, '#cfc7b8');
-  bg.addColorStop(0.55, '#a49b8d');
-  bg.addColorStop(0.85, '#554f4b');
-  bg.addColorStop(1, '#121114');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 512, 512);
+// The flashlight is far brighter than a studio light: darken the painted colours so faces and cloth
+// keep their detail in the beam. Metals have no reflections to show here, so they are toned down too.
+const TONE: Record<CharacterFile, Record<string, number>> = {
+  player: { skin: 0.42, cloth: 0.29, hair: 0.12, bandage: 0.36, button: 0.6 },
+  entity: { skin: 0.42, cloth: 0.62, live: 0.5, button: 0.7 },
+  hands: { hand: 0.85, sleeve: 0.7 },
+};
 
-  // Subtle organic skin mottling & faint sunken facial shadows (NO eyes, NO mouth — unsettlingly blank!)
-  for (let i = 0; i < 420; i++) {
-    const x = Math.random() * 512;
-    const y = Math.random() * 512;
-    const r = 4 + Math.random() * 24;
-    ctx.fillStyle =
-      Math.random() > 0.5
-        ? `rgba(45, 38, 42, ${0.02 + Math.random() * 0.04})`
-        : `rgba(220, 212, 198, ${0.015 + Math.random() * 0.03})`;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
+function toneMaterials(name: CharacterFile, scene: THREE.Group): THREE.Group {
+  const seen = new Set<THREE.Material>();
+  scene.traverse((o) => {
+    const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+    if (!mat || seen.has(mat)) return;
+    seen.add(mat);
+    const tone = TONE[name][mat.name];
+    if (tone) mat.color.multiplyScalar(tone);
+    if (mat.metalness > 0.5) mat.metalness = 0.45;
+    // Thin locks catch highlights from every side and turn white.
+    if (mat.name === 'hair') mat.roughness = 1;
+  });
+  return scene;
+}
+
+function loadCharacter(name: CharacterFile): Promise<THREE.Group> {
+  let file = files.get(name);
+  if (!file) {
+    const url = `./assets/models/characters/${name}.glb`;
+    file = loader
+      .loadAsync(url)
+      .catch(() => loader.loadAsync(url))
+      .then((gltf) => toneMaterials(name, gltf.scene));
+    // A failed download must not stick: the next caller tries again.
+    file.catch(() => files.delete(name));
+    files.set(name, file);
   }
+  return file;
+}
 
-  // Very delicate concave cheek/brow shading (NO dark horizontal bar across the blank mask!)
-  const browShade = ctx.createRadialGradient(256, 200, 12, 256, 200, 110);
-  browShade.addColorStop(0, 'rgba(225, 220, 210, 0.14)');
-  browShade.addColorStop(1, 'rgba(35, 30, 34, 0)');
-  ctx.fillStyle = browShade;
-  ctx.fillRect(100, 100, 312, 240);
+export async function preloadCharacters(): Promise<void> {
+  await Promise.allSettled([loadCharacter('player'), loadCharacter('entity'), loadCharacter('hands')]);
+}
 
-  // Subtle dark shadow fading from the back/sides of head into void
-  const edge = ctx.createLinearGradient(0, 0, 512, 0);
-  edge.addColorStop(0, 'rgba(8,8,12,0.92)');
-  edge.addColorStop(0.18, 'rgba(8,8,12,0.0)');
-  edge.addColorStop(0.82, 'rgba(8,8,12,0.0)');
-  edge.addColorStop(1, 'rgba(8,8,12,0.92)');
-  ctx.fillStyle = edge;
-  ctx.fillRect(0, 0, 512, 512);
+const PART_NAMES = [
+  'Body', 'Head', 'ArmL', 'ForeL', 'HandL', 'ArmR', 'ForeR', 'HandR',
+  'LegL', 'ShinL', 'FootL', 'LegR', 'ShinR', 'FootR',
+];
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+interface Figure {
+  root: THREE.Group;
+  parts: Record<string, THREE.Object3D>;
+  meshes: Map<string, THREE.SkinnedMesh>;
+  /** Point inside the right palm where a held object sits. */
+  grip: THREE.Object3D;
+}
+
+/** Fallback when a model file cannot be loaded: plain, but visible and fully playable. */
+function plainFigure(height: number): Figure {
+  const root = new THREE.Group();
+  const parts: Record<string, THREE.Object3D> = {};
+  for (const name of PART_NAMES) root.add((parts[name] = new THREE.Group()));
+  parts.Body.position.y = height * 0.5;
+  parts.Head.position.y = height * 0.9;
+  const body = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.2, height - 0.4, 8, 20),
+    new THREE.MeshStandardMaterial({ color: 0x1a1816, roughness: 0.9 })
+  );
+  parts.Body.add(body);
+  const grip = new THREE.Object3D();
+  parts.HandR.add(grip);
+  return { root, parts, meshes: new Map(), grip };
+}
+
+async function buildFigure(file: 'player' | 'entity', height: number, gripDrop: number): Promise<Figure> {
+  let source: THREE.Group;
+  try {
+    source = await loadCharacter(file);
+  } catch (error) {
+    console.error(`Character model "${file}" failed to load`, error);
+    return plainFigure(height);
+  }
+  const root = cloneSkinned(source) as THREE.Group;
+  const parts: Record<string, THREE.Object3D> = {};
+  const meshes = new Map<string, THREE.SkinnedMesh>();
+  root.traverse((o) => {
+    if ((o as THREE.Bone).isBone) parts[o.name] = o;
+    const mesh = o as THREE.SkinnedMesh;
+    if (!mesh.isSkinnedMesh) return;
+    meshes.set(mesh.name, mesh);
+    // The bind-pose bounds are wrong once the bones move.
+    mesh.frustumCulled = false;
+    mesh.castShadow = mesh.name !== 'hair' && mesh.name !== 'buttons';
+    mesh.receiveShadow = true;
+  });
+  const grip = new THREE.Object3D();
+  grip.position.set(0, -gripDrop, 0.03);
+  parts.HandR.add(grip);
+  return { root, parts, meshes, grip };
 }
 
 /** Realistic wet human eye texture (glistening iris + dilated pupil + fine capillaries) */
-function createUncannyEyeTexture(): THREE.CanvasTexture {
+function createEyeTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
@@ -113,26 +169,20 @@ function createUncannyEyeTexture(): THREE.CanvasTexture {
   }
 
   // Dark cold iris
-  const iris = ctx.createRadialGradient(128, 128, 10, 128, 128, 44);
+  const iris = ctx.createRadialGradient(128, 128, 10, 128, 128, 50);
   iris.addColorStop(0, '#141110');
-  iris.addColorStop(0.55, '#3b2e26');
+  iris.addColorStop(0.6, '#5a4634');
   iris.addColorStop(0.88, '#1b1514');
   iris.addColorStop(1, 'rgba(20,16,16,0)');
   ctx.fillStyle = iris;
   ctx.beginPath();
-  ctx.arc(128, 128, 44, 0, Math.PI * 2);
+  ctx.arc(128, 128, 50, 0, Math.PI * 2);
   ctx.fill();
 
   // Deep dilated pupil
   ctx.fillStyle = '#030304';
   ctx.beginPath();
-  ctx.arc(128, 128, 22, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Wet cornea specular glint (makes the gaze feel startlingly ALIVE!)
-  ctx.fillStyle = 'rgba(255, 250, 245, 0.92)';
-  ctx.beginPath();
-  ctx.arc(114, 114, 7, 0, Math.PI * 2);
+  ctx.arc(128, 128, 25, 0, Math.PI * 2);
   ctx.fill();
 
   const tex = new THREE.CanvasTexture(c);
@@ -140,278 +190,149 @@ function createUncannyEyeTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Eyeball whose iris is projected straight along +Z, so it stays round. */
+function createEyeball(radius: number, map: THREE.Texture): THREE.Mesh {
+  const geo = new THREE.SphereGeometry(radius, 24, 18);
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    uv.setXY(i, 0.5 + (pos.getX(i) / radius) * 0.36, 0.5 + (pos.getY(i) / radius) * 0.36);
+  }
+  return new THREE.Mesh(
+    geo,
+    new THREE.MeshStandardMaterial({ map, color: 0x8a8a8a, roughness: 0.12 })
+  );
+}
+
+/** Upper and lower lid, raw along the edge: skin that split around an eye that was never meant to be there. */
+function createTornLids(radius: number): THREE.Mesh[] {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, side: THREE.DoubleSide });
+  const skin = new THREE.Color(0x4a3f38);
+  const raw = new THREE.Color(0x2a0709);
+  return [0.36, 0.44].map((gap, lower) => {
+    const span = Math.PI / 2 - gap;
+    const geo = new THREE.SphereGeometry(radius * 1.09, 40, 14, 0, Math.PI * 2, 0, span);
+    const pos = geo.attributes.position;
+    const uv = geo.attributes.uv;
+    const colors = new Float32Array(pos.count * 3);
+    const tint = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const edge = 1 - uv.getY(i);
+      tint.copy(skin).lerp(raw, THREE.MathUtils.smoothstep(edge, 0.55, 0.98));
+      tint.toArray(colors, i * 3);
+      // The corners of the eye close: the edge dips towards the middle on both sides.
+      const side = Math.abs(pos.getX(i)) / radius;
+      const drop = edge * (0.42 * side * side + 0.05 * Math.sin(pos.getX(i) * 900 + lower * 2));
+      pos.setY(i, pos.getY(i) - drop * radius * Math.max(0, pos.getZ(i) / radius));
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (lower) geo.rotateZ(Math.PI);
+    geo.computeVertexNormals();
+    return new THREE.Mesh(geo, mat);
+  });
+}
+
+/** Puts eyeballs on the model's eye markers and hands them to the head bone. */
+function mountEyes(figure: Figure, radius: number, forward: number, torn: boolean): THREE.Group {
+  const eyes = new THREE.Group();
+  figure.root.updateMatrixWorld(true);
+  const map = createEyeTexture();
+  for (const name of ['eyeL', 'eyeR']) {
+    const marker = figure.root.getObjectByName(name);
+    if (!marker) continue;
+    const at = marker.getWorldPosition(new THREE.Vector3());
+    const eye = createEyeball(radius, map);
+    eye.position.copy(at);
+    eye.position.z += forward;
+    eyes.add(eye);
+    if (torn) for (const lid of createTornLids(radius)) {
+      lid.position.copy(eye.position);
+      eyes.add(lid);
+    }
+  }
+  figure.root.add(eyes);
+  figure.parts.Head.attach(eyes);
+  return eyes;
+}
+
+/** The flashlight from the first-person hand, centred on its grip and pointing along +Z. */
+async function createTorch(): Promise<THREE.Group> {
+  const torch = new THREE.Group();
+  try {
+    const flash = (await loadCharacter('hands')).getObjectByName('flash');
+    const inner = new THREE.Group();
+    for (const child of flash?.children ?? []) {
+      if (child.name.startsWith('torch')) inner.add(child.clone());
+    }
+    inner.position.set(-0.01, -0.01, -0.05);
+    inner.rotation.y = Math.PI;
+    torch.add(inner);
+  } catch {
+    // The light itself still works without the casing.
+  }
+  return torch;
+}
+
+const gripWorld = new THREE.Vector3();
+
+/** Moves a held object to the palm while leaving its own aim alone. */
+export function placeInHand(grip: THREE.Object3D, held: THREE.Object3D): void {
+  if (!held.parent) return;
+  grip.updateWorldMatrix(true, false);
+  held.position.copy(held.parent.worldToLocal(grip.getWorldPosition(gripWorld)));
+}
+
 export interface FacelessEntityRig {
   root: THREE.Group;
   parts: Record<string, THREE.Object3D>;
-  eyeGroup: THREE.Group;
-  earGroup: THREE.Group;
+  grip: THREE.Object3D;
+  /** Rest height of the pelvis; the walk cycle bounces around it. */
+  bodyY: number;
+  eyeGroup: THREE.Object3D;
+  earGroup: THREE.Object3D;
   flashlightGroup: THREE.Group;
   stolenSpot: THREE.SpotLight;
   stolenSpotTarget: THREE.Object3D;
   mistPoints: THREE.Points;
   faceMat: THREE.MeshStandardMaterial;
-  shadowMat: THREE.MeshStandardMaterial;
+  /** Living flesh replaces the dead limb once that part has been taken. */
+  setLiving: (part: 'arm' | 'leg', on: boolean) => void;
 }
 
-/**
- * OPTION 1 SIGNATURE ENTITY:
- * Tall (~2.08m), smooth sculpted uncanny shadow-humanoid with a blank pale waxy face
- * surrounded by curling black mist. As it steals your Ear, Eye, Flashlight, Leg, Arm,
- * living human features graft onto its empty silhouette!
- */
-export function buildFacelessShadowEntity(): FacelessEntityRig {
-  const root = new THREE.Group();
-  const parts: Record<string, THREE.Object3D> = {};
-
-  const skinTex = createFacelessSkinTexture();
-  const eyeTex = createUncannyEyeTexture();
-
-  // Pitch-dark velvety shadow-cloth material with subtle eerie cold rim catch
-  const shadowMat = new THREE.MeshStandardMaterial({
-    color: 0x0b0c10,
-    roughness: 0.86,
-    metalness: 0.08,
-    emissive: 0x05070b,
-    emissiveIntensity: 0.45,
-  });
-
-  // Slightly translucent ragged shadow-shroud edges
-  const shroudMat = new THREE.MeshStandardMaterial({
-    color: 0x07080b,
-    roughness: 0.95,
-    metalness: 0.02,
-    transparent: true,
-    opacity: 0.84,
-    side: THREE.DoubleSide,
-  });
-
-  // Pale bone-ivory waxy skin for faceless head & gaunt hands
-  const faceMat = new THREE.MeshStandardMaterial({
-    map: skinTex,
-    color: 0xd8d0c2,
-    roughness: 0.48,
-    metalness: 0.02,
-  });
-
-  const handSkinMat = new THREE.MeshStandardMaterial({
-    color: 0xa89f92,
-    roughness: 0.56,
-    metalness: 0.02,
-  });
-
-  // --- TORSO (Body pivot at pelvis height 1.02m — tall uncanny 2.08m proportion!) ---
-  const body = new THREE.Group();
-  body.position.set(0, 1.02, 0);
-  root.add(body);
-  parts.Body = body;
-
-  // Smooth gaunt torso via LatheGeometry (28 smooth radial segments!)
-  const torsoProfile = [
-    new THREE.Vector2(0.01, -0.08),
-    new THREE.Vector2(0.145, 0.0),
-    new THREE.Vector2(0.125, 0.18),
-    new THREE.Vector2(0.155, 0.36),
-    new THREE.Vector2(0.205, 0.54),
-    new THREE.Vector2(0.175, 0.66),
-    new THREE.Vector2(0.068, 0.72),
-    new THREE.Vector2(0.052, 0.82), // slender elongated neck
-  ];
-  const torsoGeo = new THREE.LatheGeometry(torsoProfile, 28);
-  torsoGeo.scale(1.08, 1.0, 0.66);
-  const torsoMesh = new THREE.Mesh(torsoGeo, shadowMat);
-  torsoMesh.castShadow = true;
-  torsoMesh.receiveShadow = true;
-  body.add(torsoMesh);
-
-  // Draped dark coat / shroud strips hanging past knees
-  const skirtGeo = new THREE.CylinderGeometry(0.15, 0.25, 0.96, 24, 4, true);
-  skirtGeo.scale(1.05, 1.0, 0.72);
-  const skirt = new THREE.Mesh(skirtGeo, shroudMat);
-  skirt.position.set(0, -0.42, -0.01);
-  body.add(skirt);
-
-  // Subtle hunched shoulder cloak collar
-  const collarGeo = new THREE.TorusGeometry(0.11, 0.048, 12, 24);
-  collarGeo.scale(1.45, 0.95, 1.0);
-  const collar = new THREE.Mesh(collarGeo, shadowMat);
-  collar.rotation.x = Math.PI / 2 + 0.14;
-  collar.position.set(0, 0.68, 0.0);
-  body.add(collar);
-
-  // --- UNCANNY FACELESS HEAD (Mounted on elongated neck) ---
-  const head = new THREE.Group();
-  head.position.set(0, 0.83, 0.02);
-  body.add(head);
-  parts.Head = head;
-
-  // Smooth anatomical cranium + tapered jaw via LatheGeometry (32 segments — ZERO blocky facets!)
-  const headProfile = [
-    new THREE.Vector2(0.005, -0.02),
-    new THREE.Vector2(0.048, 0.0),
-    new THREE.Vector2(0.072, 0.05),
-    new THREE.Vector2(0.088, 0.12),
-    new THREE.Vector2(0.098, 0.19),
-    new THREE.Vector2(0.094, 0.25),
-    new THREE.Vector2(0.072, 0.295),
-    new THREE.Vector2(0.028, 0.318),
-    new THREE.Vector2(0.001, 0.324),
-  ];
-  const headGeo = new THREE.LatheGeometry(headProfile, 32);
-  headGeo.scale(0.95, 1.0, 1.12);
-  // Rotate so face texture center aligns with +Z
-  headGeo.rotateY(-Math.PI / 2);
-  const headMesh = new THREE.Mesh(headGeo, faceMat);
-  headMesh.castShadow = true;
-  head.add(headMesh);
-
-  // Dark void hair/shadow strands clinging to back, crown, and draping down the temples (breaks up bare oval!)
-  const crownGeo = new THREE.SphereGeometry(0.105, 24, 20, 0, Math.PI * 2, 0, Math.PI * 0.64);
-  crownGeo.scale(0.96, 1.24, 1.12);
-  const crown = new THREE.Mesh(crownGeo, shadowMat);
-  crown.position.set(0, 0.185, -0.026);
-  crown.rotation.x = -0.35;
-  head.add(crown);
-
-  for (const sx of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
-      const strand = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.011 - i * 0.002, 0.18 + i * 0.05, 4, 8),
-        shadowMat
-      );
-      strand.position.set(sx * (0.088 - i * 0.012), 0.14 - i * 0.02, 0.02 - i * 0.028);
-      strand.rotation.z = sx * (0.12 + i * 0.04);
-      head.add(strand);
-    }
-  }
-
-  // --- STOLEN EYES GROUP (Hidden until Eye is stolen -> realistic wet staring human eyes emerge on the blank face!) ---
-  const eyeGroup = new THREE.Group();
-  eyeGroup.visible = false;
-  head.add(eyeGroup);
-
-  const socketMat = new THREE.MeshStandardMaterial({ color: 0x16090b, roughness: 0.7 });
-  const eyeballMat = new THREE.MeshStandardMaterial({
-    map: eyeTex,
-    roughness: 0.12,
-    metalness: 0.05,
-    emissive: 0x302624,
-    emissiveIntensity: 0.45,
-  });
-
-  for (const sx of [-1, 1]) {
-    // Dark recessed eyelid slit
-    const slit = new THREE.Mesh(new THREE.SphereGeometry(0.024, 16, 12), socketMat);
-    slit.scale.set(1.25, 0.68, 0.55);
-    slit.position.set(sx * 0.036, 0.162, 0.095);
-    eyeGroup.add(slit);
-
-    // Glistening wet eyeball staring straight forward (+Z)
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.0175, 20, 16), eyeballMat);
-    eye.position.set(sx * 0.036, 0.162, 0.102);
-    eye.rotation.y = -Math.PI / 2;
-    eyeGroup.add(eye);
-  }
-
-  // --- STOLEN EARS GROUP (Hidden until Ear is stolen -> pale human ears graft onto both sides of blank skull!) ---
-  const earGroup = new THREE.Group();
-  earGroup.visible = false;
-  head.add(earGroup);
-
-  for (const sx of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.0085, 10, 18, Math.PI * 1.45), handSkinMat);
-    ear.position.set(sx * 0.092, 0.155, 0.0);
-    ear.rotation.set(0.1, sx * 1.25, sx * 0.3);
-    ear.scale.set(0.85, 1.35, 0.7);
-    earGroup.add(ear);
-
-    const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 10), handSkinMat);
-    lobe.position.set(sx * 0.09, 0.128, 0.004);
-    earGroup.add(lobe);
-  }
-
-  // --- ELONGATED ARMS & ARTICULATED SPINDLY HANDS ---
-  for (const [sx, suffix] of [
-    [1, 'L'],
-    [-1, 'R'],
-  ] as Array<[number, string]>) {
-    const arm = new THREE.Group();
-    arm.position.set(sx * 0.23, 0.62, 0);
-    body.add(arm);
-    parts['Arm' + suffix] = arm;
-
-    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.34, 8, 16), shadowMat);
-    upper.position.y = -0.2;
-    upper.castShadow = true;
-    arm.add(upper);
-
-    const fore = new THREE.Group();
-    fore.position.set(0, -0.41, 0);
-    arm.add(fore);
-    parts['Fore' + suffix] = fore;
-
-    const lower = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.34, 8, 16), shadowMat);
-    lower.position.y = -0.19;
-    lower.castShadow = true;
-    fore.add(lower);
-
-    // Pale uncanny hand + 5 elongated slender fingers
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.036, 14, 12), handSkinMat);
-    palm.scale.set(0.75, 1.35, 0.45);
-    palm.position.set(0, -0.42, 0.01);
-    fore.add(palm);
-
-    for (let f = 0; f < 5; f++) {
-      const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0055, 0.085 + (f === 2 ? 0.02 : 0), 4, 8), handSkinMat);
-      finger.position.set((f - 2) * 0.013, -0.5, 0.015 + (f === 0 ? 0.015 : 0));
-      finger.rotation.x = 0.18 + (f % 2) * 0.08;
-      fore.add(finger);
-    }
-  }
-
-  // --- STOLEN FLASHLIGHT + SOFT VOLUMETRIC BEAM (Attached to Body at right-hand height so it ALWAYS aims forward!) ---
+function createStolenBeam(): Pick<FacelessEntityRig, 'flashlightGroup' | 'stolenSpot' | 'stolenSpotTarget'> {
   const flashlightGroup = new THREE.Group();
   flashlightGroup.visible = false;
-  flashlightGroup.position.set(-0.27, 0.3, 0.42);
-  body.add(flashlightGroup);
-
-  const flashBody = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.024, 0.02, 0.24, 16),
-    new THREE.MeshStandardMaterial({ color: 0x22252a, roughness: 0.4, metalness: 0.7 })
-  );
-  flashBody.rotation.x = Math.PI / 2;
-  flashlightGroup.add(flashBody);
-
-  const lens = new THREE.Mesh(
-    new THREE.CircleGeometry(0.024, 16),
-    new THREE.MeshBasicMaterial({ color: 0xfff4df })
-  );
-  lens.position.z = 0.125;
-  flashlightGroup.add(lens);
 
   // Soft vertical-gradient volumetric light cone slicing FORWARD through dark fog (zero hard triangle edges!)
-  const beamCanvas = document.createElement('canvas');
-  beamCanvas.width = 64;
-  beamCanvas.height = 256;
-  const bCtx = beamCanvas.getContext('2d')!;
-  const bGrad = bCtx.createLinearGradient(0, 0, 0, 256);
-  bGrad.addColorStop(0, 'rgba(255,240,210,0.45)');
-  bGrad.addColorStop(0.25, 'rgba(255,235,200,0.18)');
-  bGrad.addColorStop(0.75, 'rgba(235,220,195,0.04)');
-  bGrad.addColorStop(1, 'rgba(220,210,190,0.0)');
-  bCtx.fillStyle = bGrad;
-  bCtx.fillRect(0, 0, 64, 256);
-  const beamTex = new THREE.CanvasTexture(beamCanvas);
-
   const beamGeo = new THREE.ConeGeometry(1.65, 8.5, 28, 1, true);
   beamGeo.translate(0, -4.25, 0);
   beamGeo.rotateX(-Math.PI / 2); // Tip at origin, flares cleanly along +Z (forward!)
-  const beamMat = new THREE.MeshBasicMaterial({
-    map: beamTex,
+  // Fades along its length and towards the silhouette, so the cone never shows a hard edge
+  const beamMat = new THREE.ShaderMaterial({
     transparent: true,
-    opacity: 0.42,
-    side: THREE.DoubleSide,
     depthWrite: false,
+    side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying float vAlong;
+      varying vec3 vNormalView;
+      varying vec3 vToEye;
+      void main() {
+        vAlong = position.z / 8.5;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vNormalView = normalize(normalMatrix * normal);
+        vToEye = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying float vAlong;
+      varying vec3 vNormalView;
+      varying vec3 vToEye;
+      void main() {
+        float facing = abs(dot(normalize(vNormalView), normalize(vToEye)));
+        float fade = pow(1.0 - clamp(vAlong, 0.0, 1.0), 2.2);
+        gl_FragColor = vec4(vec3(1.0, 0.93, 0.8) * facing * facing * fade * 0.3, 1.0);
+      }`,
   });
   const beamCone = new THREE.Mesh(beamGeo, beamMat);
   beamCone.position.z = 0.13;
@@ -424,34 +345,10 @@ export function buildFacelessShadowEntity(): FacelessEntityRig {
   stolenSpotTarget.position.set(0, -0.5, 7.5);
   flashlightGroup.add(stolenSpot, stolenSpotTarget);
   stolenSpot.target = stolenSpotTarget;
+  return { flashlightGroup, stolenSpot, stolenSpotTarget };
+}
 
-  // --- LONG SLENDER LEGS ---
-  for (const [sx, suffix] of [
-    [1, 'L'],
-    [-1, 'R'],
-  ] as Array<[number, string]>) {
-    const leg = new THREE.Group();
-    leg.position.set(sx * 0.1, 1.0, 0);
-    root.add(leg);
-    parts['Leg' + suffix] = leg;
-
-    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.44, 8, 16), shadowMat);
-    thigh.position.y = -0.26;
-    thigh.castShadow = true;
-    leg.add(thigh);
-
-    const shin = new THREE.Group();
-    shin.position.set(0, -0.52, 0);
-    leg.add(shin);
-    parts['Shin' + suffix] = shin;
-
-    const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.44, 8, 16), shadowMat);
-    calf.position.y = -0.24;
-    calf.castShadow = true;
-    shin.add(calf);
-  }
-
-  // --- CURLING BLACK SHADOW-MIST AURA PARTICLES ---
+function createMist(): THREE.Points {
   const mistCount = 58;
   const mistPos = new Float32Array(mistCount * 3);
   for (let i = 0; i < mistCount; i++) {
@@ -471,269 +368,215 @@ export function buildFacelessShadowEntity(): FacelessEntityRig {
     opacity: 0.55,
     depthWrite: false,
   });
-  const mistPoints = new THREE.Points(mistGeo, mistMat);
+  return new THREE.Points(mistGeo, mistMat);
+}
+
+/** The unknown entity: skin grown shut over a screaming face, wearing the same gown marked 308. */
+export async function buildFacelessShadowEntity(): Promise<FacelessEntityRig> {
+  const figure = await buildFigure('entity', 2.05, 0.15);
+  const { root, parts, meshes, grip } = figure;
+
+  const eyeGroup = mountEyes(figure, 0.0165, 0.003, true);
+  eyeGroup.visible = false;
+  const earGroup = meshes.get('ears') ?? new THREE.Group();
+  earGroup.visible = false;
+
+  const beam = createStolenBeam();
+  beam.flashlightGroup.add(await createTorch());
+  parts.Body.add(beam.flashlightGroup);
+  const mistPoints = createMist();
   root.add(mistPoints);
+
+  const reference = meshes.get('live_ref');
+  const living = reference?.material as THREE.Material | undefined;
+  reference?.removeFromParent();
+  const limbs = { arm: meshes.get('armL'), leg: meshes.get('legL') };
+  const dead = limbs.arm?.material as THREE.Material | undefined;
 
   return {
     root,
     parts,
+    grip,
+    bodyY: parts.Body.position.y,
     eyeGroup,
     earGroup,
-    flashlightGroup,
-    stolenSpot,
-    stolenSpotTarget,
+    ...beam,
     mistPoints,
-    faceMat,
-    shadowMat,
+    faceMat: (meshes.get('head')?.material as THREE.MeshStandardMaterial) ?? new THREE.MeshStandardMaterial(),
+    setLiving: (part, on) => {
+      const limb = limbs[part];
+      if (limb && living && dead) limb.material = on ? living : dead;
+    },
   };
 }
 
-/**
- * SMOOTH HD PLAYER SILHOUETTE (Used ONLY in Room 308 Haunted Mirror & Entity's Right-Eye Q View!)
- * Replaces the blocky PS1 `man.glb` doll so seeing yourself through the Entity's eyes looks truly haunting!
- */
-/**
- * HAUNTING DARK SHADOW SILHOUETTE OF THE PLAYER (Seen through Entity's Sightjack Eyes & Room 308 Mirror!)
- * Deep dark human form with a subtle, eerie pulsing crimson heartbeat glow inside the chest —
- * zero awkward bright mannequin look!
- */
-export function buildSmoothPlayerShell(): {
+/** The other self waiting on the bridge: the patient, whole, with a lantern in hand. */
+export async function buildPatientDouble(lantern: THREE.Object3D): Promise<FacelessEntityRig> {
+  const figure = await buildFigure('player', 1.73, 0.09);
+  const { root, parts, grip } = figure;
+  const eyeGroup = mountEyes(figure, 0.0122, 0, false);
+
+  const box = new THREE.Box3().setFromObject(lantern);
+  const size = box.getSize(new THREE.Vector3());
+  const scale = 0.3 / Math.max(0.01, size.y);
+  lantern.scale.multiplyScalar(scale);
+  lantern.position.set(0, -box.max.y * scale, 0);
+  const glow = new THREE.PointLight(0xffb870, 3.2, 7, 1.5);
+  glow.position.set(0, -0.16, 0.16);
+  const carried = new THREE.Group();
+  carried.add(lantern, glow);
+  root.add(carried);
+  placeInHand(grip, carried);
+
+  // Nothing is grafted onto this one, so the stolen-part hooks stay empty.
+  const beam = createStolenBeam();
+  const mistPoints = createMist();
+  mistPoints.visible = false;
+  return {
+    root,
+    parts,
+    grip,
+    bodyY: parts.Body.position.y,
+    eyeGroup,
+    earGroup: new THREE.Group(),
+    ...beam,
+    mistPoints,
+    faceMat: new THREE.MeshStandardMaterial(),
+    setLiving: () => {},
+  };
+}
+
+export interface PlayerShell {
   group: THREE.Group;
+  parts: Record<string, THREE.Object3D>;
+  grip: THREE.Object3D;
+  torch: THREE.Group;
+  /** Faint light on your face, turned on only while the mirror is being drawn. */
+  mirrorLight: THREE.PointLight;
   materials: THREE.MeshStandardMaterial[];
-  heartCore: THREE.Mesh;
+  heartCore: THREE.Sprite;
   heartLight: THREE.PointLight;
   sightjackAura: THREE.Group;
   sightjackRing: THREE.Mesh;
-} {
-  const group = new THREE.Group();
-  const materials: THREE.MeshStandardMaterial[] = [];
+}
 
-  const shadowBodyMat = new THREE.MeshStandardMaterial({
-    color: 0x0e1015,
-    roughness: 0.92,
-    metalness: 0.04,
-    emissive: 0x08070a,
-    emissiveIntensity: 0.4,
-  });
-  const paleEdgeMat = new THREE.MeshStandardMaterial({
-    color: 0x26242a,
-    roughness: 0.85,
-    metalness: 0.04,
-  });
-  materials.push(shadowBodyMat, paleEdgeMat);
+/** Your own body, seen only in the room 308 mirror and through the entity's eye while holding Q. */
+export async function buildSmoothPlayerShell(): Promise<PlayerShell> {
+  const figure = await buildFigure('player', 1.73, 0.09);
+  const { root: group, parts, meshes, grip } = figure;
+  mountEyes(figure, 0.0122, 0, false);
 
-  // Dark human torso with realistic shoulders & waist
-  const torsoPts = [
-    new THREE.Vector2(0.01, 0.86),
-    new THREE.Vector2(0.145, 0.88),
-    new THREE.Vector2(0.135, 1.08),
-    new THREE.Vector2(0.172, 1.32),
-    new THREE.Vector2(0.195, 1.46),
-    new THREE.Vector2(0.16, 1.54),
-    new THREE.Vector2(0.06, 1.56),
-  ];
-  const torsoGeo = new THREE.LatheGeometry(torsoPts, 24);
-  torsoGeo.scale(1.08, 1.0, 0.66);
-  group.add(new THREE.Mesh(torsoGeo, shadowBodyMat));
-
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.054, 0.12, 16), paleEdgeMat);
-  neck.position.set(0, 1.6, 0);
-  group.add(neck);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.104, 24, 20), paleEdgeMat);
-  head.scale.set(0.92, 1.12, 1.02);
-  head.position.set(0, 1.74, 0.01);
-  group.add(head);
-
-  for (const sx of [-1, 1]) {
-    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.056, 14, 12), shadowBodyMat);
-    shoulder.position.set(sx * 0.2, 1.46, 0);
-    group.add(shoulder);
-
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.48, 8, 14), shadowBodyMat);
-    arm.position.set(sx * 0.22, 1.19, 0);
-    arm.rotation.z = sx * 0.06;
-    group.add(arm);
-
-    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.74, 8, 16), shadowBodyMat);
-    leg.position.set(sx * 0.092, 0.44, 0);
-    group.add(leg);
+  // Own copies: these fade with the stolen senses, the double on the bridge does not.
+  const own = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+  for (const mesh of meshes.values()) {
+    const shared = mesh.material as THREE.MeshStandardMaterial;
+    let copy = own.get(shared);
+    if (!copy) own.set(shared, (copy = shared.clone()));
+    mesh.material = copy;
   }
 
-  // Living crimson heartbeat core (visible through walls during Q Sightjack!)
-  const heartMat = new THREE.MeshBasicMaterial({
-    color: 0xff2832,
-    transparent: true,
-    opacity: 0.9,
-    depthTest: false,
-    depthWrite: false,
-    fog: false,
-  });
-  const heartCore = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), heartMat);
-  heartCore.position.set(0, 1.32, 0);
-  heartCore.renderOrder = 999;
-  group.add(heartCore);
+  const torch = await createTorch();
+  group.add(torch);
+  const mirrorLight = new THREE.PointLight(0xc4d2de, 0, 3.4, 1.4);
+  mirrorLight.position.set(0.3, 1.6, 0.75);
+  group.add(mirrorLight);
 
-  const heartLight = new THREE.PointLight(0xd92626, 2.4, 3.2, 1.6);
-  heartLight.position.set(0.03, 1.32, 0.24);
-  group.add(heartLight);
-
-  // THROUGH-WALL CRIMSON SOUL SILHOUETTE (ONLY enabled inside Entity's Sightjack pass — NEVER in Mirror!)
-  // Lets you immediately recognize YOUR OWN position & posture even behind hospital walls!
+  // Through-wall silhouette and heartbeat, shown only inside the sightjack view
   const sightjackAura = new THREE.Group();
   sightjackAura.visible = false;
   const xrayMat = new THREE.MeshBasicMaterial({
     color: 0xe02834,
     transparent: true,
-    opacity: 0.34,
+    opacity: 0.2,
     depthTest: false,
     depthWrite: false,
     fog: false,
   });
-  const xTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.56, 8, 16), xrayMat);
-  xTorso.position.set(0, 1.24, 0);
-  xTorso.renderOrder = 997;
-  sightjackAura.add(xTorso);
+  for (const name of ['head', 'armL', 'armR', 'legL', 'legR', 'shirt', 'pants']) {
+    const mesh = meshes.get(name);
+    if (!mesh) continue;
+    const ghost = new THREE.SkinnedMesh(mesh.geometry, xrayMat);
+    ghost.bind(mesh.skeleton, mesh.bindMatrix);
+    ghost.frustumCulled = false;
+    ghost.renderOrder = 997;
+    sightjackAura.add(ghost);
+  }
 
-  const xHead = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 14), xrayMat);
-  xHead.position.set(0, 1.74, 0);
-  xHead.renderOrder = 997;
-  sightjackAura.add(xHead);
+  const heartCore = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: createSoftParticleTexture(false),
+      color: 0xff2832,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  const heartHolder = new THREE.Group();
+  heartHolder.position.set(0.03, 1.27, 0.02);
+  heartHolder.scale.setScalar(0.34);
+  heartHolder.add(heartCore);
+  heartCore.renderOrder = 999;
+  const heartLight = new THREE.PointLight(0xd92626, 2.4, 3.2, 1.6);
+  heartLight.position.set(0.03, 1.27, 0.34);
 
-  const xLegs = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.58, 6, 12), xrayMat);
-  xLegs.position.set(0, 0.48, 0);
-  xLegs.renderOrder = 997;
-  sightjackAura.add(xLegs);
-
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0xff3b42,
-    transparent: true,
-    opacity: 0.55,
-    side: THREE.DoubleSide,
-    depthTest: false,
-    depthWrite: false,
-    fog: false,
-  });
-  const sightjackRing = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.36, 32), ringMat);
+  const sightjackRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.28, 0.36, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xff3b42,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+      fog: false,
+    })
+  );
   sightjackRing.rotation.x = -Math.PI / 2;
   sightjackRing.position.set(0, 0.08, 0);
   sightjackRing.renderOrder = 998;
-  sightjackAura.add(sightjackRing);
-
+  sightjackAura.add(heartHolder, heartLight, sightjackRing);
   group.add(sightjackAura);
 
-  return { group, materials, heartCore, heartLight, sightjackAura, sightjackRing };
+  return {
+    group,
+    parts,
+    grip,
+    torch,
+    mirrorLight,
+    materials: [...own.values()],
+    heartCore,
+    heartLight,
+    sightjackAura,
+    sightjackRing,
+  };
 }
 
-/**
- * SMOOTH HD FIRST-PERSON HAND + METALLIC FLASHLIGHT / KNIFE / BLOODY HAND
- * Replaces blocky low-poly cuboid fingers from the old 300p repo!
- */
-export function buildSmoothFirstPersonHand(
+/** First-person right hand and whatever it holds; the model is already in view space. */
+export async function buildSmoothFirstPersonHand(
   kind: 'flash' | 'knife' | 'open' | 'open_blood'
-): THREE.Group {
-  const root = new THREE.Group();
-
-  const sleeveMat = new THREE.MeshStandardMaterial({
-    color: 0x7a6c4c, // muted worn hospital patient sleeve
-    roughness: 0.9,
-    metalness: 0.02,
-  });
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: kind === 'open_blood' ? 0x8f4e48 : 0xb5957a,
-    roughness: kind === 'open_blood' ? 0.36 : 0.62,
-    metalness: 0.04,
-  });
-  const metalMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4048,
-    roughness: 0.34,
-    metalness: 0.78,
-  });
-  const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0x8d95a0,
-    roughness: 0.22,
-    metalness: 0.88,
-  });
-
-  // Forearm & hospital sleeve cuff angled smoothly from bottom-right toward forward (-Z)
-  const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.36, 10, 18), sleeveMat);
-  forearm.rotation.x = Math.PI / 2 - 0.16;
-  forearm.rotation.z = 0.18;
-  forearm.position.set(0.06, -0.05, 0.2);
-  root.add(forearm);
-
-  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.05, 0.04, 18), sleeveMat);
-  cuff.rotation.x = Math.PI / 2 - 0.14;
-  cuff.position.set(0.025, -0.02, 0.04);
-  root.add(cuff);
-
-  // Smooth wrist + sculpted palm
-  const wrist = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.06, 8, 14), skinMat);
-  wrist.rotation.x = Math.PI / 2;
-  wrist.position.set(0.012, -0.01, -0.01);
-  root.add(wrist);
-
-  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.046, 16, 14), skinMat);
-  palm.scale.set(0.82, 0.72, 1.22);
-  palm.position.set(0.0, -0.005, -0.065);
-  root.add(palm);
-
-  // 4 smooth articulated curved fingers wrapped snugly around the grip + natural thumb
-  const grip = kind === 'flash' || kind === 'knife';
-  for (let i = 0; i < 4; i++) {
-    const f = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.044, 6, 12), skinMat);
-    const zOff = -0.042 - i * 0.017;
-    if (grip) {
-      f.position.set(-0.022, 0.008, zOff);
-      f.rotation.z = 1.25;
-      f.rotation.x = 0.08;
-    } else {
-      f.position.set((i - 1.5) * 0.017, 0.008, -0.115);
-      f.rotation.x = Math.PI / 2 - 0.25;
-    }
-    root.add(f);
+): Promise<THREE.Group> {
+  const hand = new THREE.Group();
+  let source: THREE.Object3D | undefined;
+  try {
+    source = (await loadCharacter('hands')).getObjectByName(kind === 'open_blood' ? 'open' : kind);
+  } catch (error) {
+    console.error('First-person hand model failed to load', error);
   }
-  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.01, 0.038, 6, 12), skinMat);
-  thumb.position.set(0.018, 0.022, -0.056);
-  thumb.rotation.set(0.55, 0.15, -0.45);
-  root.add(thumb);
-
-  if (kind === 'flash') {
-    // Sleek dark metallic flashlight with gunmetal head — lens faces FORWARD (-Z), NOT back toward player!
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.021, 0.24, 20), metalMat);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(-0.01, 0.01, -0.085);
-    root.add(barrel);
-
-    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.025, 0.055, 20), chromeMat);
-    head.rotation.x = Math.PI / 2;
-    head.position.set(-0.01, 0.01, -0.215);
-    root.add(head);
-
-    const lens = new THREE.Mesh(
-      new THREE.CircleGeometry(0.026, 20),
-      new THREE.MeshBasicMaterial({ color: 0xfff3d8, side: THREE.FrontSide })
-    );
-    lens.position.set(-0.01, 0.01, -0.244);
-    lens.rotation.y = Math.PI; // Faces -Z (away from camera, front side forward!)
-    root.add(lens);
-  } else if (kind === 'knife') {
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.015, 0.12, 14), metalMat);
-    handle.rotation.x = Math.PI / 2 - 0.2;
-    handle.position.set(-0.01, 0.01, -0.07);
-    root.add(handle);
-
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.024, 0.18), chromeMat);
-    blade.position.set(-0.01, 0.022, -0.2);
-    root.add(blade);
-  }
-
-  root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) {
-      (o as THREE.Mesh).castShadow = false;
-      (o as THREE.Mesh).receiveShadow = false;
+  if (!source) return hand;
+  hand.add(source.clone(true));
+  hand.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    if (kind === 'open_blood' && mesh.name.startsWith('skin')) {
+      const bloody = (mesh.material as THREE.MeshStandardMaterial).clone();
+      bloody.color.set(0xb0483f);
+      bloody.roughness = 0.3;
+      mesh.material = bloody;
     }
   });
-
-  return root;
+  return hand;
 }

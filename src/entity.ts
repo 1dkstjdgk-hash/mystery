@@ -6,8 +6,11 @@ import { HorrorAudio } from './audio';
 import { LockerSpot } from './types';
 import {
   buildFacelessShadowEntity,
+  buildPatientDouble,
+  placeInHand,
   buildSmoothPlayerShell,
   FacelessEntityRig,
+  PlayerShell,
 } from './entityMesh';
 
 export type EntityMode = 'stand' | 'chase' | 'stalk' | 'patrol' | 'investigate';
@@ -54,11 +57,14 @@ export class UnknownEntity {
 
   // Smooth HD 3D silhouette of the player (visible ONLY to Entity's Sightjack eye & Room 308 Mirror!)
   public playerShell = new THREE.Group();
-  private playerShellMats: THREE.MeshStandardMaterial[] = [];
-  private shellHeartCore: THREE.Mesh | null = null;
-  private shellHeartLight: THREE.PointLight | null = null;
-  private sightjackAura: THREE.Group | null = null;
-  private sightjackRing: THREE.Mesh | null = null;
+  private shell: PlayerShell | null = null;
+  private shellPhase = 0;
+  private shellStride = 0;
+  private shellCrouch = 0;
+  private shellLastPos = new THREE.Vector3();
+  private rigs: Partial<Record<'ghost' | 'man', FacelessEntityRig>> = {};
+  private assets: AssetLibrary;
+  private shellReady: Promise<void>;
 
   private rig: FacelessEntityRig | null = null;
   private entityEyeGlowLight: THREE.PointLight;
@@ -96,10 +102,11 @@ export class UnknownEntity {
 
   constructor(
     scene: THREE.Scene,
-    _assets: AssetLibrary,
+    assets: AssetLibrary,
     state: GameStateManager,
     audio: HorrorAudio
   ) {
+    this.assets = assets;
     this.state = state;
     this.audio = audio;
     this.group.visible = false;
@@ -129,14 +136,8 @@ export class UnknownEntity {
 
     scene.add(this.group);
 
-    // Build haunting shadowed player silhouette + through-wall crimson heartbeat aura for Sightjack
-    const shell = buildSmoothPlayerShell();
-    this.playerShell.add(shell.group);
-    this.playerShellMats = shell.materials;
-    this.shellHeartCore = shell.heartCore;
-    this.shellHeartLight = shell.heartLight;
-    this.sightjackAura = shell.sightjackAura;
-    this.sightjackRing = shell.sightjackRing;
+    // The patient's own body: room 308 mirror and the sightjack view only
+    this.shellReady = this.loadShell();
     this.playerShell.visible = false;
     scene.add(this.playerShell);
   }
@@ -146,31 +147,68 @@ export class UnknownEntity {
     this.entityCamera.updateProjectionMatrix();
   }
 
+  private async loadShell(): Promise<void> {
+    this.shell = await buildSmoothPlayerShell();
+    this.playerShell.add(this.shell.group);
+  }
+
   public syncPlayerShell(player: PlayerController, heartPulse = 0): void {
     this.playerShell.position.copy(player.pos);
     this.playerShell.rotation.y = player.yaw + Math.PI;
-    const scaleY = player.crouching ? 0.72 : 1.0;
-    this.playerShell.scale.set(1, scaleY, 1);
+    const shell = this.shell;
+    if (!shell) return;
+    this.poseShell(shell, player);
 
-    // Pulse the living crimson heartbeat inside your shadowed silhouette + Sightjack X-ray ring!
-    if (this.shellHeartCore && this.shellHeartLight) {
-      const s = 0.85 + heartPulse * 0.55;
-      this.shellHeartCore.scale.setScalar(s);
-      (this.shellHeartCore.material as THREE.MeshBasicMaterial).opacity = 0.65 + heartPulse * 0.35;
-      this.shellHeartLight.intensity = 1.6 + heartPulse * 3.2;
-    }
-    if (this.sightjackRing) {
-      const ringScale = 0.95 + heartPulse * 0.65;
-      this.sightjackRing.scale.setScalar(ringScale);
-      (this.sightjackRing.material as THREE.MeshBasicMaterial).opacity = 0.35 + heartPulse * 0.45;
-    }
+    // Pulse the living crimson heartbeat inside your silhouette + Sightjack X-ray ring!
+    shell.heartCore.scale.setScalar(0.85 + heartPulse * 0.55);
+    shell.heartCore.material.opacity = 0.65 + heartPulse * 0.35;
+    shell.heartLight.intensity = 1.6 + heartPulse * 3.2;
+    shell.sightjackRing.scale.setScalar(0.95 + heartPulse * 0.65);
+    (shell.sightjackRing.material as THREE.MeshBasicMaterial).opacity = 0.35 + heartPulse * 0.45;
 
     // Identity Erosion visual effect on YOUR OWN reflection: grows more translucent as senses transfer!
     const erosion = this.state.erosionStage() / 5.0;
-    for (const mat of this.playerShellMats) {
-      mat.transparent = erosion > 0.05;
+    const fading = erosion > 0.05;
+    for (const mat of shell.materials) {
+      mat.transparent = fading;
       mat.opacity = Math.max(0.28, 1.0 - erosion * 0.65);
     }
+  }
+
+  /** Walks, crouches and carries the flashlight the way the player really does. */
+  private poseShell(shell: PlayerShell, player: PlayerController): void {
+    const { parts } = shell;
+    const moved = Math.hypot(player.pos.x - this.shellLastPos.x, player.pos.z - this.shellLastPos.z);
+    this.shellLastPos.copy(player.pos);
+    // Doors, scene changes and lockers move the player without a single step.
+    const walked = moved < 0.4 ? moved : 0;
+    this.shellPhase += walked * 3.4;
+    this.shellStride += (Math.min(1, walked * 40) - this.shellStride) * 0.16;
+    this.shellCrouch += ((player.crouching ? 1 : 0) - this.shellCrouch) * 0.2;
+
+    const s = Math.sin(this.shellPhase) * this.shellStride;
+    const cr = this.shellCrouch;
+    const hold = player.held === 'flash' ? 1 : 0;
+    const kneeL = Math.max(0, Math.sin(this.shellPhase - 0.7)) * this.shellStride * 0.7;
+    const kneeR = Math.max(0, -Math.sin(this.shellPhase - 0.7)) * this.shellStride * 0.7;
+    const swing = 0.5 - cr * 0.22;
+    parts.LegL.rotation.x = -s * swing - cr * 1.25;
+    parts.LegR.rotation.x = s * swing - cr * 1.25;
+    parts.ShinL.rotation.x = kneeL + cr * 2.05;
+    parts.ShinR.rotation.x = kneeR + cr * 2.05;
+    parts.FootL.rotation.x = -cr * 0.8;
+    parts.FootR.rotation.x = -cr * 0.8;
+    shell.group.position.y = -0.4 * cr;
+    parts.Body.rotation.x = 0.05 * this.shellStride + cr * 0.38;
+    parts.Body.rotation.y = s * 0.09;
+    parts.Head.rotation.x = -cr * 0.3 - player.pitch * 0.6;
+    parts.ArmL.rotation.x = s * 0.42 - cr * 0.45;
+    parts.ForeL.rotation.x = -0.12 - cr * 0.7;
+    parts.ArmR.rotation.x = hold ? -0.42 - cr * 0.3 : -s * 0.42 - cr * 0.45;
+    parts.ForeR.rotation.x = hold ? -1.05 : -0.12 - cr * 0.7;
+
+    shell.torch.visible = hold === 1;
+    if (hold) placeInHand(shell.grip, shell.torch);
   }
 
   public onCatch(cb: () => void): void {
@@ -232,10 +270,21 @@ export class UnknownEntity {
     this.cachedPathGoal = null;
   }
 
-  public async setup(_forceKind?: 'ghost' | 'man'): Promise<void> {
-    if (!this.rig) {
-      this.rig = buildFacelessShadowEntity();
-      this.group.add(this.rig.root);
+  public async setup(kind: 'ghost' | 'man' = 'ghost'): Promise<void> {
+    await this.shellReady;
+    let rig = this.rigs[kind];
+    if (!rig) {
+      rig =
+        kind === 'man'
+          ? await buildPatientDouble(await this.assets.instantiateModel('lantern'))
+          : await buildFacelessShadowEntity();
+      // Two callers may have waited for the same model; keep the first one that finished.
+      rig = this.rigs[kind] ??= rig;
+    }
+    if (this.rig !== rig) {
+      this.rig?.root.removeFromParent();
+      this.rig = rig;
+      this.group.add(rig.root);
     }
     await this.refreshStolenTrophies();
   }
@@ -249,11 +298,10 @@ export class UnknownEntity {
 
     // As it steals more senses (0..5), its pale blank face warms subtly from corpse-ash toward eerie living skin tone!
     const e = this.state.erosionStage() / 5.0;
-    this.rig.faceMat.color.setRGB(0.82 + e * 0.14, 0.78 + e * 0.09, 0.74 + e * 0.03);
-    // Elongate left arm slightly when Arm is stolen
-    if (this.rig.parts.ForeL) {
-      this.rig.parts.ForeL.scale.y = this.state.hasLost('arm') ? 1.18 : 1.0;
-    }
+    // Dark on purpose: the flashlight would burn a normal skin tone out to plain white.
+    this.rig.faceMat.color.setRGB(0.32 + e * 0.05, 0.31 + e * 0.02, 0.3);
+    this.rig.setLiving('arm', this.state.hasLost('arm'));
+    this.rig.setLiving('leg', this.state.hasLost('leg'));
   }
 
   public getStolenBeamWorldRay(): { origin: THREE.Vector3; dir: THREE.Vector3 } | null {
@@ -265,6 +313,10 @@ export class UnknownEntity {
     return { origin, dir: target.sub(origin).normalize() };
   }
 
+  public setMirrorGlow(on: boolean): void {
+    if (this.shell) this.shell.mirrorLight.intensity = on ? 9 : 0;
+  }
+
   public setEyeRenderGlow(on: boolean): void {
     this.entityEyeGlowLight.visible = on;
     // Hide the Entity's own head/hair/mist during offscreen Sightjack pass so the lens is 100% unobstructed!
@@ -272,8 +324,8 @@ export class UnknownEntity {
       this.rig.root.visible = !on;
     }
     // Show through-wall pulsing crimson player silhouette ONLY during Sightjack (never in Room 308 Mirror!)
-    if (this.sightjackAura) {
-      this.sightjackAura.visible = on;
+    if (this.shell) {
+      this.shell.sightjackAura.visible = on;
     }
   }
 
@@ -982,7 +1034,7 @@ export class UnknownEntity {
     // 2. PELVIS VERTICAL WEIGHT BOUNCE, PREDATORY FORWARD LEAN & HIP/SHOULDER COUNTER-TWIST!
     if (parts.Body) {
       const bounce = (Math.abs(s) * (0.045 + ch * 0.045) - (0.025 + ch * 0.04)) * b;
-      parts.Body.position.y = lerp(parts.Body.position.y, 1.02 + bounce + breath * 0.008);
+      parts.Body.position.y = lerp(parts.Body.position.y, this.rig.bodyY + bounce + breath * 0.008);
       // Forward predatory sprint lean (+0.26 rad) during chase
       const forwardLean = (0.04 + ch * 0.24) * b + breath * 0.015;
       // Natural torso counter-rotation opposite swinging legs
@@ -1051,5 +1103,7 @@ export class UnknownEntity {
       parts.Head.rotation.y = lerp(parts.Head.rotation.y, headYaw);
       parts.Head.rotation.z = lerp(parts.Head.rotation.z, headTilt);
     }
+
+    if (hasFlash) placeInHand(this.rig.grip, this.rig.flashlightGroup);
   }
 }
