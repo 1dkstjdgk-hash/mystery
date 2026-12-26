@@ -201,6 +201,14 @@ export class LastNightBridgeGame {
       }
     });
 
+    this.entity.onLockerCheck((kind, locker) => {
+      const inside = this.player.hiddenLocker?.id === locker.id;
+      this.audio.play3D(kind === 'open' ? 'locker' : 'locked', locker.exitPos, this.player.pos, 22, 0.95);
+      if (inside && kind === 'rattle') {
+        this.ui.say('……문고리가 흔들렸다. 전에 여기 숨었던 걸 기억하고 있다.', 4.2, true);
+      }
+    });
+
     void this.boot();
   }
 
@@ -577,6 +585,7 @@ export class LastNightBridgeGame {
     this.world.clear();
     this.interactables = [];
     this.keptProgress.clear();
+    this.entity.resetMemory();
     this.flags = resume ? { ...(this.state.data.zoneFlags || {}) } : {};
     this.entity.hide();
 
@@ -655,6 +664,7 @@ export class LastNightBridgeGame {
         when: () => !this.player.hiddenLocker && (this.phase === 'dream' || this.phase === 'reality'),
         act: () => {
           this.player.enterLocker(lk);
+          this.entity.noteLockerEntered(lk, this.player, this.world);
           this.ui.setLockerView(true);
           this.audio.play('locker', 0.7);
           this.ui.say('숨을 죽이자… (E 키로 나오기)', 2.4, true);
@@ -2888,7 +2898,7 @@ export class LastNightBridgeGame {
     const pressing = this.player.isKeyDown('KeyE');
     if (!pressing) this.holdNeedsRelease = false;
     if (best.id !== this.holdItemId) {
-      this.holdNeedsRelease = pressing;
+      this.holdNeedsRelease = pressing && this.holdItemId !== '';
       this.holdItemId = best.id;
       this.holdProgress = this.keptProgress.get(best.id) ?? 0;
     }
